@@ -84,10 +84,7 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     let variables = CStrings::new(variables(&command))?;
     // Replacing the process here, and not the `Command`, keeps the folder and streams the caller chose.
     unsafe {
-        command.pre_exec(move || {
-            libc::execve(c"/bin/sh".as_ptr(), program.pointers.as_ptr(), variables.pointers.as_ptr());
-            Err(std::io::Error::last_os_error())
-        });
+        command.pre_exec(move || Err(program.become_with(&variables)));
     }
     let child = command.spawn().context("cannot start /bin/sh")?;
     let path = folder.0.clone();
@@ -272,6 +269,12 @@ impl CStrings {
         let text = words.into_iter().map(|word| CString::new(word.into_vec())).collect::<Result<Vec<_>, _>>()?;
         let pointers = text.iter().map(|word| word.as_ptr()).chain([std::ptr::null()]).collect();
         Ok(Self { _text: text, pointers })
+    }
+
+    /// Turns this process into `/bin/sh` with these words. Returns only when that fails.
+    unsafe fn become_with(&self, variables: &Self) -> std::io::Error {
+        unsafe { libc::execve(c"/bin/sh".as_ptr(), self.pointers.as_ptr(), variables.pointers.as_ptr()) };
+        std::io::Error::last_os_error()
     }
 }
 

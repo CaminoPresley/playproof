@@ -24,7 +24,11 @@ fn job() {
     let (name, number) = job.split_once(' ').unwrap();
     let number: u64 = number.parse().unwrap();
     match name {
-        "burn" => println!("result {}", burn(number, Duration::from_secs(2))),
+        "burn" => {
+            let done = burn(number, Duration::from_secs(2));
+            println!("cpu time {} ms", cpu_time());
+            println!("result {done}");
+        }
         "allocate" => {
             let mut kept = vec![];
             for megabytes in (10..=number).step_by(10) {
@@ -39,6 +43,12 @@ fn job() {
         "frames" => println!("result {}", frames(Duration::from_millis(number))),
         _ => panic!("unknown job {job}"),
     }
+}
+
+/// Milliseconds of CPU time this process has used.
+fn cpu_time() -> u64 {
+    let system = sysinfo::System::new_all().unwrap();
+    system.process(sysinfo::get_current_pid().unwrap()).unwrap().accumulated_cpu_time()
 }
 
 /// How much work `threads` threads get done in a fixed time.
