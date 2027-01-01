@@ -38,9 +38,9 @@ playproof gives AI agents one command line that finds problems in a game, measur
 
 `Report { project, findings: Vec<Finding>, files: usize, skipped: Vec<Skipped { what, why }> }`. `Options::default()` is static: it starts no helper tool that runs project code.
 
-**Bench** (`bench::measure(&bench::Plan, &Context) -> Result<bench::Result>`)
+**Bench** (`bench::measure(&bench::Plan, &Context) -> Result<bench::Report>`)
 
-`Plan` comes from `config.bench` plus command-line overrides, and has `limits: throttle::Limits`. `Result { runs: Vec<Run>, summary: Summary, frame_source: String, notes: Vec<String> }`. A `Run` has frame times in milliseconds, CPU, memory, load time and how the game ended (`ok`, `crashed`, `froze`, `exited-early`). `bench::compare(&Result, &Result) -> Comparison` reports a difference only when it is clearly bigger than the variation between runs.
+The types are in `src/bench/mod.rs`. `bench::compare` reports a difference only when it is clearly bigger than the variation between runs.
 
 **Throttle** (`throttle::Limits { cpu_percent, cores, memory_mb, network: { lag_ms, loss_percent, kbps }, gpu_mhz, disk_mbps }`)
 
@@ -48,7 +48,7 @@ playproof gives AI agents one command line that finds problems in a game, measur
 
 **Score** (`score::evaluate(&Project, &Config, baseline: Option<&Evaluation>, ctx) -> Result<Evaluation>`)
 
-`Evaluation { valid, combined_score, metrics, findings, bench, reasons }`. `metrics` is a flat map of numbers with `combined_score`, which is exactly what an OpenEvolve evaluator returns.
+`metrics` is a flat map of numbers with `combined_score`, which is exactly what an OpenEvolve evaluator returns. The baseline scores 100.
 
 **Extensions**: `extensions/<name>/extension.toml` holds `name`, `version`, `api = 1`, `description`, `command = [..]` (from the extension's folder) and `provides = ["scan", "metrics", "command"]`. playproof starts the command, writes one JSON request to stdin (`{"api":1,"action":"scan","project":{..},"args":[..]}`) and reads one JSON reply from stdout (`{"findings":[..],"metrics":{..},"output":..}`). Extensions are loaded only from playproof's own folder, never from the game's folder.
 
