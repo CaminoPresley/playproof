@@ -28,7 +28,7 @@ fn job() {
             // Windows lets a program overdraw in its first moments.
             burn(number, Duration::from_secs(1));
             let before = cpu_time();
-            let done = burn(number, Duration::from_secs(3));
+            let done = burn(number, Duration::from_secs(2));
             println!("cpu time {} ms", cpu_time() - before);
             println!("result {done}");
         }
