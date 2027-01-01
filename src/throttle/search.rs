@@ -154,7 +154,9 @@ fn judge(report: &Report, target_fps: f64) -> Option<String> {
     let ended = report.runs.iter().map(|run| run.ending).find(|&ending| ending != Ending::Ok);
     match (ended, fps(report)) {
         (Some(ending), _) => Some(describe(ending).into()),
-        (None, Some(fps)) if fps < target_fps => Some(format!("under the target of {target_fps} FPS")),
+        (None, Some(fps)) if fps < target_fps => {
+            Some(format!("under the target of {} FPS", (target_fps * 10.0).round() / 10.0))
+        }
         _ => None,
     }
 }
