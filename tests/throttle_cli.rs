@@ -76,6 +76,7 @@ fn long_game(folder: &Path) -> Option<(Child, sysinfo::Pid)> {
         }
     }
     if !words.contains("ready") && !words.contains("127.0.0.1") {
+        let _ = playproof.wait();
         println!("SKIPPED: {words}");
         return None;
     }

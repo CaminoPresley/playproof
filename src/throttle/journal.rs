@@ -56,6 +56,14 @@ pub struct Entry {
     change: Change,
 }
 
+impl Entry {
+    /// For a change that did not happen after all.
+    pub fn cross_out(self) {
+        let _ = std::fs::remove_file(&self.path);
+        std::mem::forget(self);
+    }
+}
+
 impl Drop for Entry {
     fn drop(&mut self) {
         match self.change.undo() {
@@ -146,7 +154,7 @@ fn folder() -> Result<PathBuf> {
     let base = if cfg!(windows) {
         variable("LOCALAPPDATA")
     } else {
-        variable("XDG_STATE_HOME").or_else(|| Some(variable("HOME")?.join(".local/state")))
+        variable("XDG_STATE_HOME").or_else(|| Some(std::env::home_dir()?.join(".local/state")))
     };
     let state = variable("PLAYPROOF_STATE").or_else(|| Some(base?.join("playproof")));
     Ok(state.context("no folder for the undo journal: set PLAYPROOF_STATE")?.join("throttle"))

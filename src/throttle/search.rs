@@ -26,7 +26,7 @@ impl Squeeze {
         }
     }
 
-    fn set(self, limits: &Limits, value: u64) -> Limits {
+    pub fn set(self, limits: &Limits, value: u64) -> Limits {
         let mut limits = limits.clone();
         match self {
             Self::Cpu => limits.cpu_percent = Some(value as u32),
@@ -141,7 +141,7 @@ fn judge(report: &Report, target_fps: f64) -> Option<String> {
     let ended = report.runs.iter().map(|run| run.ending).find(|&ending| ending != Ending::Ok);
     match (ended, report.summary.fps) {
         (Some(ending), _) => Some(describe(ending).into()),
-        (None, Some(fps)) if fps < target_fps => Some(format!("{fps:.1} FPS, under the target of {target_fps}")),
+        (None, Some(fps)) if fps < target_fps => Some(format!("under the target of {target_fps} FPS")),
         _ => None,
     }
 }
@@ -332,7 +332,7 @@ mod tests {
         let found = squeeze(Squeeze::Cpu, &Limits::default(), 60.0, &mut game).unwrap();
         assert_eq!((found.holds_at, found.breaks_at), (Some(40), Some(30)));
         assert_eq!(found.notes, ["same note"]);
-        assert!(found.text().starts_with("Breaking point: 30% CPU (45.0 FPS"), "{}", found.text());
+        assert!(found.text().starts_with("Breaking point: 30% CPU (under the target of 60 FPS)"), "{}", found.text());
     }
 
     #[test]

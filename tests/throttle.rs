@@ -43,6 +43,7 @@ fn job() {
         "ping" => println!("result {}", ping(number)),
         "sleep" => std::thread::sleep(Duration::from_secs(number)),
         "crash" => std::process::abort(),
+        "race" => race(number),
         "frames" => println!("result {}", frames(Duration::from_millis(number))),
         _ => panic!("unknown job {job}"),
     }
@@ -54,15 +55,20 @@ fn cpu_time() -> u64 {
     system.process(sysinfo::get_current_pid().unwrap()).unwrap().accumulated_cpu_time()
 }
 
+fn work(rounds: u64) {
+    let mut value = 1_u64;
+    for _ in 0..rounds * 1000 {
+        value = black_box(value.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1));
+    }
+}
+
 /// How much work `threads` threads get done in a fixed time.
 fn burn(threads: u64, time: Duration) -> u64 {
     let end = Instant::now() + time;
     let work = move || {
-        let (mut rounds, mut value) = (0, 1_u64);
+        let mut rounds = 0;
         while Instant::now() < end {
-            for _ in 0..1000 {
-                value = black_box(value.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1));
-            }
+            work(1);
             rounds += 1;
         }
         rounds
@@ -73,14 +79,22 @@ fn burn(threads: u64, time: Duration) -> u64 {
 
 /// Frames per second of a pretend game that needs a fixed amount of work for each frame.
 fn frames(time: Duration) -> u64 {
-    let (start, mut count, mut value) = (Instant::now(), 0, 1_u64);
+    let (start, mut count) = (Instant::now(), 0);
     while start.elapsed() < time {
-        for _ in 0..2_000_000 {
-            value = black_box(value.wrapping_mul(6_364_136_223_846_793_005).wrapping_add(1));
-        }
+        work(2000);
         count += 1;
     }
     count * 1000 / time.as_millis() as u64
+}
+
+/// A pretend race condition: the loader gets 250 ms of real time, and nobody checks whether it is done.
+fn race(rounds: u64) {
+    burn(1, Duration::from_secs(1));
+    let start = Instant::now();
+    work(rounds);
+    if start.elapsed() > Duration::from_millis(250) {
+        std::process::abort();
+    }
 }
 
 /// The middle round trip, in microseconds, of packets to this same computer.
@@ -224,6 +238,10 @@ fn measure(limits: &Limits, job: &str) -> anyhow::Result<Report> {
     let output = play(limits, job)?;
     let ending = if output.status.success() { Ending::Ok } else { Ending::Crashed };
     let fps = (ending == Ending::Ok).then(|| result(&output));
+    Ok(report(ending, fps))
+}
+
+fn report(ending: Ending, fps: Option<f64>) -> Report {
     let run = Run {
         ending,
         frame_ms: vec![],
@@ -234,7 +252,7 @@ fn measure(limits: &Limits, job: &str) -> anyhow::Result<Report> {
         gpu_percent: None,
     };
     let summary = Summary { fps, memory_peak_mb: 100.0, ..Default::default() };
-    Ok(Report { runs: vec![run], summary, frame_source: "test".into(), notes: vec![] })
+    Report { runs: vec![run], summary, frame_source: "test".into(), notes: vec![] }
 }
 
 #[test]
@@ -249,4 +267,28 @@ fn squeeze_finds_the_cpu_share_a_real_program_needs() {
     println!("{}", found.text());
     // At 45% of the full speed, the program should break somewhere near 45% CPU.
     assert!((20..=70).contains(&found.breaks_at.unwrap()), "{}", found.text());
+}
+
+#[test]
+fn shake_finds_a_race_that_needs_a_slow_cpu() {
+    let _alone = alone();
+    if let Err(error) = play(&Limits { cpu_percent: Some(50), ..cores(1) }, "sleep 0") {
+        return println!("SKIPPED: {error:#}");
+    }
+    // Work that takes about 80 ms at full speed.
+    let (start, mut rounds) = (Instant::now(), 0);
+    while start.elapsed() < Duration::from_millis(80) {
+        work(100);
+        rounds += 100;
+    }
+    let no_lag = |_: &Limits| Err(anyhow::anyhow!("not in this test"));
+    let job = format!("race {rounds}");
+    let found = search::shake(&Limits::default(), &no_lag, &mut |limits| {
+        play(limits, &job)
+            .map(|output| report(if output.status.success() { Ending::Ok } else { Ending::Crashed }, None))
+    });
+    let found = found.unwrap();
+    println!("{}", found.text());
+    assert_eq!(found.settings[0].crashed, 0, "{}", found.text());
+    assert!(found.settings.iter().any(|shaken| shaken.limits.cpu_percent == Some(15) && shaken.crashed == 1));
 }

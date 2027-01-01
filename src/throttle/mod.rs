@@ -310,6 +310,9 @@ pub fn run(args: Args, ctx: &Context) -> Result<Outcome> {
         bench::measure(&bench::Plan { root: root.clone(), settings: settings.clone(), limits: limits.clone() }, ctx)
     };
     if let Some(what) = args.squeeze {
+        if what == search::Squeeze::Lag {
+            can_lag(&what.set(&limits, 100))?;
+        }
         let report = search::squeeze(what, &limits, target, &mut measure)?;
         ctx.print(&report, search::SqueezeReport::text)?;
         return Ok(if report.fails_at_start { Outcome::Bad } else { Outcome::Good });
