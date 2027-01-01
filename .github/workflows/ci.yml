@@ -32,3 +32,10 @@ jobs:
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked --no-fail-fast
+      # Limits that need administrator rights. These machines are thrown away afterwards, so they may be changed.
+      - name: Test the network limit (macOS)
+        if: runner.os == 'macOS'
+        env:
+          PLAYPROOF_SYSTEM_TESTS: 1
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: sudo -E
+        run: cargo test --locked --test macos_throttle -- --nocapture
