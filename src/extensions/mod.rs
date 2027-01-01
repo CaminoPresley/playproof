@@ -30,11 +30,15 @@ enum Command {
     New {
         /// Small letters, digits and dashes
         name: String,
+        /// What to write it in
         #[arg(long, value_enum, default_value_t = Language::Rust)]
         language: Language,
     },
     /// Compile a Rust extension, or check the syntax of a Python or Node one
-    Build { name: String },
+    Build {
+        /// The extension's folder name
+        name: String,
+    },
     /// Start an extension on a tiny made-up game and check that its answers are valid
     Check {
         /// Leave out to check all of them
@@ -51,6 +55,7 @@ enum Command {
         /// What to ask for. Default: the first of command, scan, metrics that it provides
         #[arg(long, value_enum)]
         action: Option<Action>,
+        /// The extension's folder name
         name: String,
         /// Passed on to the extension
         #[arg(trailing_var_arg = true, allow_hyphen_values = true)]
