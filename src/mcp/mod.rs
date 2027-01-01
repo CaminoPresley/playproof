@@ -76,7 +76,8 @@ fn served() -> Vec<Served> {
             "bench",
             bench::Args::augment_args(Command::new("bench")),
             "RUNS THE GAME several times and measures frame times, stutters, loading, CPU, memory and crashes. Takes \
-             minutes. Use it before and after a change, on a quiet computer.",
+             minutes. Use it before and after a change, on a quiet computer. Recording inputs needs the user: they \
+             play while their keyboard and mouse are recorded, so ask first.",
             Effect::RunsGame,
             60,
         ),
