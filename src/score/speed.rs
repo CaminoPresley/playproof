@@ -2,16 +2,17 @@
 use crate::bench::{Change, Ending, Report, Summary, Verdict};
 use std::collections::BTreeMap;
 
-/// How much each measurement counts: name, weight, and an amount too small to matter.
+/// How much each measurement counts: name, weight, and an amount added to both sides, because 2
+/// stutters after 1 are not twice as bad.
 /// Frame times count most, because players feel them. `frame_ms` says the same as `fps`, so it only counts without it.
 const WEIGHTS: &[(&str, f64, f64)] = &[
     ("fps", 0.35, 0.0),
     ("low_1_percent_fps", 0.35, 0.0),
-    ("stutters_per_minute", 0.1, 1.0),
-    ("load_seconds", 0.05, 0.1),
-    ("cpu_percent", 0.05, 1.0),
-    ("memory_peak_mb", 0.05, 1.0),
-    ("memory_growth_mb_per_minute", 0.05, 1.0),
+    ("stutters_per_minute", 0.1, 10.0),
+    ("load_seconds", 0.05, 1.0),
+    ("cpu_percent", 0.05, 10.0),
+    ("memory_peak_mb", 0.05, 50.0),
+    ("memory_growth_mb_per_minute", 0.05, 20.0),
 ];
 
 /// Above 1 is faster. Every difference inside the noise counts as none.

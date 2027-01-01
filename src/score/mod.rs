@@ -323,6 +323,9 @@ pub(crate) fn grade(
             let changes = (with.compare)(old, new);
             now.reasons.extend(changes.iter().filter_map(speed::sentence));
             faster = speed::ratio(&changes);
+            if old.runs.len() < 2 || new.runs.len() < 2 {
+                skip(&mut now, "speed", "one run cannot tell a gain from noise: set runs to 3 or more in [bench]");
+            }
         }
         (None, None) => {}
         _ => skip(&mut now, "speed", "only one of the two versions was measured"),
