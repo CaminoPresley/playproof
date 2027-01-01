@@ -1,4 +1,6 @@
 //! Runs a game and measures it.
+pub mod frames;
+
 use crate::throttle::Limits;
 use crate::{Context, Outcome, config};
 use anyhow::{Result, bail};

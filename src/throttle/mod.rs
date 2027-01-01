@@ -28,9 +28,32 @@ pub struct Network {
     pub kbps: Option<u32>,
 }
 
+type Undo = Box<dyn FnOnce() + Send>;
+
 /// A game running under limits. Dropping it stops the game and undoes every limit.
 pub struct Running {
     pub child: Child,
+    undo: Vec<Undo>,
+}
+
+impl Running {
+    /// `undo` runs last to first, after the game has stopped.
+    pub fn new(child: Child, undo: Vec<Undo>) -> Self {
+        Self { child, undo }
+    }
+}
+
+impl Drop for Running {
+    fn drop(&mut self) {
+        if matches!(self.child.try_wait(), Ok(None)) {
+            crate::tools::kill_tree(self.child.id());
+            let _ = self.child.kill();
+            let _ = self.child.wait();
+        }
+        while let Some(undo) = self.undo.pop() {
+            undo();
+        }
+    }
 }
 
 /// Starts a program with the limits in force from its first instruction.
