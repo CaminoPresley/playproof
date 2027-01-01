@@ -78,7 +78,8 @@ pub fn unasar(path: &Path, folder: &Path) -> Result<usize> {
     let start = read_part(path, 0, 16).filter(|start| start.len() == 16).context("the file is too short")?;
     let number = |at: usize| u64::from(u32::from_le_bytes([start[at], start[at + 1], start[at + 2], start[at + 3]]));
     let (data, length) = (8 + number(4), number(12));
-    ensure!(number(0) == 4 && length <= size(path), "{} is not an asar archive", path.display());
+    let total = size(path);
+    ensure!(number(0) == 4 && length <= total, "{} is not an asar archive", path.display());
     let list = read_part(path, 16, length as usize).context("cannot read its list of files")?;
     let list: Value = serde_json::from_slice(&list).context("its list of files is not valid")?;
     let mut archive = File::open(path)?;
@@ -101,8 +102,12 @@ pub fn unasar(path: &Path, folder: &Path) -> Result<usize> {
         } else if let (Some(offset), Some(size)) =
             (entry["offset"].as_str().and_then(|it| it.parse::<u64>().ok()), entry["size"].as_u64())
         {
-            archive.seek(SeekFrom::Start(data.saturating_add(offset)))?;
-            writer.add(&name, (&mut archive).take(size))?;
+            let start = data.saturating_add(offset);
+            // A damaged entry. Some systems refuse to seek that far, and the other files are still good.
+            if start < total {
+                archive.seek(SeekFrom::Start(start))?;
+                writer.add(&name, (&mut archive).take(size))?;
+            }
         }
     }
     Ok(writer.files)
