@@ -672,6 +672,7 @@ dependencies = [
  "globset",
  "ignore",
  "libc",
+ "regex",
  "serde",
  "serde_json",
  "sha2",

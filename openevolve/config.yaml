@@ -1,0 +1,25 @@
+# A starting point for running OpenEvolve itself on one file of a game. See README.md here.
+max_iterations: 50
+language: csharp # the language of your file
+file_suffix: .cs
+
+llm:
+  # OpenEvolve needs a model to write changes. playproof does not.
+  api_base: https://api.openai.com/v1
+  api_key: ${OPENAI_API_KEY}
+  primary_model: your-model
+
+prompt:
+  include_artifacts: true # shows the model why playproof scored a version as it did
+  system_message: >
+    You improve one file of a game. Fix bugs, race conditions and slow code.
+    Keep every feature, and do not hide warnings with comments.
+
+database:
+  feature_dimensions: [problems, speed]
+
+evaluator:
+  timeout: 3600 # seconds for one build, test run, scan and benchmark
+  max_retries: 0
+  cascade_evaluation: false
+  parallel_evaluations: 1 # games measured at the same time slow each other down
