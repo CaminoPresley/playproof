@@ -1,0 +1,526 @@
+//! Notices functions, types, scenes and assets that vanished from a game, so deleting is not a way to win.
+use anyhow::{Context as _, Result};
+use ast_grep_core::Node;
+use ast_grep_core::tree_sitter::{LanguageExt, StrDoc};
+use ast_grep_language::{Language, SupportLang};
+use regex::Regex;
+use serde::{Deserialize, Serialize};
+use sha2::{Digest, Sha256};
+use std::collections::{BTreeMap, HashMap};
+use std::path::Path;
+use std::sync::LazyLock;
+
+/// One file of a version of the game.
+#[derive(Clone, Debug)]
+pub struct File {
+    /// Equal for equal contents.
+    pub id: String,
+    pub size: u64,
+    /// Filled in for files `is_read` names.
+    pub text: String,
+}
+
+/// Path to file. Only the files that differ between two versions are needed.
+pub type Files = BTreeMap<String, File>;
+
+/// Something the game had and now lacks.
+#[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
+pub struct Loss {
+    /// For the agent: `function Player.Jump`.
+    pub what: String,
+    pub file: String,
+    /// Lines it took in the old file. 0 to 0 for whole files.
+    pub lines: (usize, usize),
+    /// How much it takes off the score, on the scale of findings.
+    pub points: f64,
+}
+
+#[derive(Debug, Default)]
+pub struct Changes {
+    pub lost: Vec<Loss>,
+    /// Tests inside code files that were changed or removed.
+    pub tests: Vec<String>,
+}
+
+const SCENES: &[&str] = &["tscn", "scn", "escn", "unity", "prefab", "umap", "rbxl", "rbxlx", "yy", "tmx", "ldtk"];
+const ASSETS: &[&str] = &[
+    "png",
+    "jpg",
+    "jpeg",
+    "webp",
+    "gif",
+    "bmp",
+    "tga",
+    "psd",
+    "dds",
+    "ktx",
+    "ktx2",
+    "exr",
+    "hdr",
+    "svg",
+    "wav",
+    "ogg",
+    "mp3",
+    "flac",
+    "opus",
+    "bank",
+    "mp4",
+    "webm",
+    "ogv",
+    "fbx",
+    "obj",
+    "gltf",
+    "glb",
+    "blend",
+    "dae",
+    "mesh",
+    "anim",
+    "controller",
+    "mat",
+    "tres",
+    "res",
+    "material",
+    "asset",
+    "uasset",
+    "shader",
+    "gdshader",
+    "hlsl",
+    "glsl",
+    "wgsl",
+    "vert",
+    "frag",
+    "compute",
+    "ttf",
+    "otf",
+    "fnt",
+    "json",
+    "csv",
+    "xml",
+    "rbxm",
+    "rbxmx",
+];
+
+/// Whether `compare` reads the text of this file.
+pub fn is_read(path: &str) -> bool {
+    super::findings::is_code(path) || SCENES.contains(&extension(path).as_str())
+}
+
+/// The parser for a code file. GML is close enough to JavaScript, and Luau to Lua, to find their functions.
+pub fn language(path: &str) -> Option<SupportLang> {
+    match extension(path).as_str() {
+        "gml" => Some(SupportLang::JavaScript),
+        "luau" => Some(SupportLang::Lua),
+        "json" | "html" | "css" | "yaml" | "yml" | "md" => None,
+        _ => SupportLang::from_path(path),
+    }
+}
+
+fn extension(path: &str) -> String {
+    Path::new(path).extension().map(|end| end.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+fn stem(path: &str) -> String {
+    Path::new(path).file_stem().map(|name| name.to_string_lossy().to_lowercase()).unwrap_or_default()
+}
+
+/// Every file of a folder that `compare` cares about.
+pub fn read_folder(root: &Path) -> Result<Files> {
+    let mut files = Files::new();
+    for entry in ignore::WalkBuilder::new(root).require_git(false).build() {
+        let entry = entry?;
+        let path = entry.path().strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+        let known = ASSETS.contains(&extension(&path).as_str()) || is_read(&path);
+        if !known || !entry.file_type().is_some_and(|kind| kind.is_file()) {
+            continue;
+        }
+        let bytes = std::fs::read(entry.path()).with_context(|| format!("cannot read {}", entry.path().display()))?;
+        let text = if is_read(&path) { String::from_utf8_lossy(&bytes).into_owned() } else { String::new() };
+        files.insert(path, File { id: format!("{:x}", Sha256::digest(&bytes)), size: bytes.len() as u64, text });
+    }
+    Ok(files)
+}
+
+pub fn compare(before: &Files, after: &Files) -> Changes {
+    let mut changes = Changes::default();
+    for (path, old) in before {
+        let end = extension(path);
+        let (scene, asset) = (SCENES.contains(&end.as_str()), ASSETS.contains(&end.as_str()));
+        if scene || asset {
+            let kind = if scene { "scene" } else { "asset" };
+            let points = if scene { 10.0 } else { 3.0 };
+            let mut lose = |what: String, points: f64| {
+                changes.lost.push(Loss { what, file: path.clone(), lines: (0, 0), points });
+            };
+            match after.get(path) {
+                None if old.size > 0 && !moved(path, old, before, after) => lose(format!("{kind} {path}"), points),
+                Some(new) if old.size > 0 && new.size == 0 => lose(format!("{kind} {path} (now empty)"), points),
+                Some(new) if scene => {
+                    let (had, has) = (objects(&old.text), objects(&new.text));
+                    if has < had {
+                        lose(
+                            format!("{} of the {had} objects in scene {path}", had - has),
+                            points.min((had - has) as f64),
+                        );
+                    }
+                }
+                _ => {}
+            }
+        }
+    }
+    code(before, after, &mut changes);
+    changes
+}
+
+/// True when the same file is now somewhere else, or under the same name in another format.
+fn moved(path: &str, old: &File, before: &Files, after: &Files) -> bool {
+    after.iter().any(|(other, new)| {
+        let end = extension(other);
+        let same_kind = ASSETS.contains(&end.as_str()) || SCENES.contains(&end.as_str());
+        new.id == old.id || (!before.contains_key(other) && same_kind && new.size > 0 && stem(other) == stem(path))
+    })
+}
+
+/// Objects placed in a text scene of Godot or Unity.
+fn objects(scene: &str) -> usize {
+    scene.lines().filter(|line| line.starts_with("[node ") || line.trim_end() == "GameObject:").count()
+}
+
+#[derive(Debug)]
+struct Symbol {
+    kind: &'static str,
+    name: String,
+    lines: (usize, usize),
+    /// Words of the body, without comments.
+    words: Vec<String>,
+    test: bool,
+}
+
+fn code(before: &Files, after: &Files, changes: &mut Changes) {
+    let read = |files: &Files| -> Vec<(String, Symbol)> {
+        files
+            .iter()
+            .flat_map(|(path, file)| symbols(path, &file.text).into_iter().map(|symbol| (path.clone(), symbol)))
+            .collect()
+    };
+    let (old, new) = (read(before), read(after));
+    let mut by_name: HashMap<(&str, &str), Vec<&Symbol>> = HashMap::new();
+    for (_, symbol) in &new {
+        by_name.entry((symbol.kind, &symbol.name)).or_default().push(symbol);
+    }
+    // Pair symbols by name first. What is left in the new version may be a replacement for what is left in the old.
+    let mut pairs: Vec<(&String, &Symbol, Option<&Symbol>)> = vec![];
+    for (path, symbol) in &old {
+        let same = by_name.get_mut(&(symbol.kind, symbol.name.as_str())).filter(|list| !list.is_empty());
+        // Overloads share a name: take the one that changed least.
+        let twin = same.map(|list| {
+            let best = (0..list.len()).max_by_key(|&i| shared(&symbol.words, &list[i].words)).unwrap_or(0);
+            list.remove(best)
+        });
+        pairs.push((path, symbol, twin));
+    }
+    // Words each symbol gained: all of them for a new one.
+    let mut gained: Vec<(&str, Vec<String>)> =
+        by_name.values().flatten().map(|symbol| (symbol.kind, symbol.words.clone())).collect();
+    gained.extend(pairs.iter().filter_map(|(_, was, now)| now.map(|now| (now.kind, minus(&now.words, &was.words)))));
+
+    let mut lost_types: Vec<String> = vec![];
+    for (path, was, now) in pairs {
+        if was.test {
+            if now.is_none_or(|now| now.words != was.words) {
+                changes.tests.push(format!("{} in {path}", was.name));
+            }
+            continue;
+        }
+        let emptied = now.is_some_and(|now| was.words.len() >= 6 && now.words.len() <= 2);
+        if (now.is_some() && !emptied) || replaced(was, &gained) {
+            continue;
+        }
+        // A lost type names its functions along with it.
+        if lost_types.iter().any(|name| was.name.starts_with(&format!("{name}."))) {
+            if let Some(loss) = changes.lost.last_mut() {
+                loss.points += 3.0;
+            }
+            continue;
+        }
+        if was.kind == "type" && now.is_none() {
+            lost_types.push(was.name.clone());
+        }
+        let note = if emptied { " (now empty)" } else { "" };
+        changes.lost.push(Loss {
+            what: format!("{} {}{note}", was.kind, was.name),
+            file: path.clone(),
+            lines: was.lines,
+            points: if was.kind == "type" { 5.0 } else { 3.0 },
+        });
+    }
+}
+
+/// True when most of the old body now lives in something new, such as a renamed function.
+fn replaced(old: &Symbol, gained: &[(&str, Vec<String>)]) -> bool {
+    let size = old.words.len();
+    size > 0
+        && gained.iter().filter(|(kind, _)| *kind == old.kind).any(|(_, words)| {
+            let shared = shared(&old.words, words);
+            if size < 5 { shared == size } else { shared * 10 >= size * 6 }
+        })
+}
+
+fn counts(words: &[String]) -> HashMap<&str, usize> {
+    let mut counts = HashMap::new();
+    for word in words {
+        *counts.entry(word.as_str()).or_default() += 1;
+    }
+    counts
+}
+
+fn shared(a: &[String], b: &[String]) -> usize {
+    let b = counts(b);
+    counts(a).iter().map(|(word, count)| (*count).min(b.get(word).copied().unwrap_or(0))).sum()
+}
+
+fn minus(words: &[String], without: &[String]) -> Vec<String> {
+    let mut without = counts(without);
+    let left = words.iter().filter(|word| match without.get_mut(word.as_str()) {
+        Some(count) if *count > 0 => {
+            *count -= 1;
+            false
+        }
+        _ => true,
+    });
+    left.cloned().collect()
+}
+
+fn symbols(path: &str, text: &str) -> Vec<Symbol> {
+    if extension(path) == "gd" {
+        return godot(text, &stem(path));
+    }
+    let Some(language) = language(path) else { return vec![] };
+    let root = language.ast_grep(text);
+    let mut found = vec![];
+    visit(&root.root(), &mut vec![], &mut found);
+    found
+}
+
+type Syntax<'a> = Node<'a, StrDoc<SupportLang>>;
+
+/// Collects named types and functions. Functions inside functions belong to the outer one.
+fn visit(node: &Syntax, inside: &mut Vec<String>, found: &mut Vec<Symbol>) {
+    let kind = symbol_kind(node);
+    let name = kind.and_then(|kind| name(node, kind));
+    if let (Some(kind), Some(name)) = (kind, name) {
+        let full = inside.iter().cloned().chain([name.replace("::", ".").replace(':', ".")]).collect::<Vec<_>>();
+        let body = node.field("body").unwrap_or_else(|| node.clone());
+        let mut words = vec![];
+        collect(&body, &mut words);
+        found.push(Symbol {
+            kind,
+            name: full.join("."),
+            lines: (node.start_pos().line() + 1, node.end_pos().line() + 1),
+            words,
+            test: kind == "function" && is_test(node, &name),
+        });
+        if kind == "function" {
+            return;
+        }
+        inside.push(name);
+        node.children().for_each(|child| visit(&child, inside, found));
+        inside.pop();
+    } else if node.kind() == "impl_item" {
+        // Rust puts a type's functions in a separate block.
+        inside.push(node.field("type").map(|name| name.text().into_owned()).unwrap_or_default());
+        node.children().for_each(|child| visit(&child, inside, found));
+        inside.pop();
+    } else {
+        node.children().for_each(|child| visit(&child, inside, found));
+    }
+}
+
+fn symbol_kind(node: &Syntax) -> Option<&'static str> {
+    let kind = node.kind();
+    let declares = ["_declaration", "_definition", "_specifier", "_item"].iter().any(|end| kind.ends_with(end));
+    let starts = |words: &[&str]| words.iter().any(|word| kind.starts_with(word));
+    if declares && starts(&["class", "struct", "enum_", "interface", "record", "trait", "union", "object"]) {
+        // `struct Foo x;` only mentions a type.
+        return (!kind.ends_with("_specifier") || node.field("body").is_some()).then_some("type");
+    }
+    let function = matches!(
+        &*kind,
+        "function_definition"
+            | "function_item"
+            | "function_declaration"
+            | "generator_function_declaration"
+            | "method_declaration"
+            | "method_definition"
+            | "constructor_declaration"
+            | "function_expression"
+            | "arrow_function"
+    );
+    function.then_some("function")
+}
+
+fn name(node: &Syntax, kind: &str) -> Option<String> {
+    if let Some(name) = node.field("name") {
+        return Some(name.text().into_owned());
+    }
+    // C and C++ wrap the name in declarators.
+    let mut inner = node.field("declarator");
+    while let Some(next) = inner.as_ref().and_then(|node| node.field("declarator")) {
+        inner = Some(next);
+    }
+    if let Some(declarator) = inner {
+        let text = declarator.text().split_whitespace().collect::<Vec<_>>().join(" ");
+        // `TEST(Suite, Name)` is a macro that reads like a function called TEST.
+        return Some(if text.starts_with("TEST") { text } else { text.trim_start_matches(['*', '&', ' ']).into() });
+    }
+    // `M.jump = function() end`, `const jump = () => {}`, `{ jump: () => {} }`
+    let holder = node.ancestors().take(3).find(|parent| {
+        let kind = parent.kind();
+        ["assign", "declarator", "pair", "field_definition"].iter().any(|word| kind.contains(word))
+    });
+    let text = holder.filter(|_| kind == "function")?.text().into_owned();
+    let name = text.split(['=', ':']).next()?.trim().trim_start_matches("local ").trim().to_owned();
+    (!name.is_empty() && name.len() < 100 && !name.contains('\n')).then_some(name)
+}
+
+static WORD: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\w+").unwrap());
+
+fn collect(node: &Syntax, words: &mut Vec<String>) {
+    if node.kind().contains("comment") {
+        return;
+    }
+    if node.is_leaf() {
+        words.extend(WORD.find_iter(&node.text()).map(|word| word.as_str().to_owned()));
+    }
+    node.children().for_each(|child| collect(&child, words));
+}
+
+fn is_test(node: &Syntax, name: &str) -> bool {
+    static MARK: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^\s*(?:#?\[\s*(?:\w+::)*(?:test|Test|UnityTest|TestCase|TestMethod|Fact|Theory|rstest|case)\b|@Test\b|@(?:pytest|test)\b)")
+            .unwrap()
+    });
+    let lower = name.to_lowercase();
+    lower.starts_with("test_")
+        || name.starts_with("TEST")
+        || MARK.is_match(&node.text())
+        || node.prev_all().take_while(|item| item.kind().contains("attribute")).any(|item| MARK.is_match(&item.text()))
+}
+
+/// GDScript has no parser here. Its layout says enough: a block is every deeper line below its first.
+fn godot(text: &str, file: &str) -> Vec<Symbol> {
+    static START: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"^(\s*)(?:(?:@\w+(?:\([^)]*\))?\s+)*)(?:static\s+)?(func|class|signal)\s+(\w+)").unwrap()
+    });
+    let lines: Vec<&str> = text.lines().collect();
+    let depth = |line: &str| line.len() - line.trim_start().len();
+    let mut found: Vec<Symbol> = vec![];
+    let mut classes: Vec<(usize, String)> = vec![];
+    for (index, line) in lines.iter().enumerate() {
+        let Some(start) = START.captures(line) else { continue };
+        let own = start[1].len();
+        let blank = |line: &str| line.trim().is_empty() || line.trim_start().starts_with('#');
+        let body = lines[index + 1..].iter().take_while(|line| blank(line) || depth(line) > own);
+        let body: Vec<&str> = body.copied().collect();
+        let used = body.iter().rposition(|line| !blank(line)).map_or(0, |last| last + 1);
+        let words = body[..used].iter().map(|line| line.split('#').next().unwrap_or(line));
+        let words = words.flat_map(|line| WORD.find_iter(line).map(|word| word.as_str().to_owned())).collect();
+        classes.retain(|(depth, _)| *depth < own);
+        let outer = classes.iter().map(|(_, name)| name.as_str());
+        let name = std::iter::once(file).chain(outer).chain([&start[3]]).collect::<Vec<_>>().join(".");
+        let kind = match &start[2] {
+            "func" => "function",
+            "signal" => "signal",
+            _ => "type",
+        };
+        if kind == "type" {
+            classes.push((own, start[3].to_owned()));
+        }
+        let test = kind == "function" && start[3].starts_with("test_");
+        found.push(Symbol { kind, name, lines: (index + 1, index + 1 + used), words, test });
+    }
+    found
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn files(list: &[(&str, &str)]) -> Files {
+        let file = |text: &str| File { id: text.into(), size: text.len() as u64, text: text.into() };
+        list.iter().map(|(path, text)| (path.to_string(), file(text))).collect()
+    }
+
+    fn lost(path: &str, before: &str, after: &str) -> Vec<String> {
+        compare(&files(&[(path, before)]), &files(&[(path, after)])).lost.into_iter().map(|loss| loss.what).collect()
+    }
+
+    #[test]
+    fn finds_functions_in_every_language() {
+        for (path, code, names) in [
+            ("a.cs", "class A { void Jump() { x(); } int B { get; } }", vec!["A", "A.Jump"]),
+            ("a.cpp", "struct S x; void A::Jump(int y) { go(y); } int *f() { return 0; }", vec!["A.Jump", "f"]),
+            ("a.rs", "struct A; impl A { fn jump(&self) {} }", vec!["A", "A.jump"]),
+            ("a.py", "class A:\n  def jump(self):\n    pass\n", vec!["A", "A.jump"]),
+            (
+                "a.js",
+                "const jump = () => { go() }; function run() {} class A { hit() {} }",
+                vec!["jump", "run", "A", "A.hit"],
+            ),
+            ("a.ts", "export class A { hit(x: number) {} }", vec!["A", "A.hit"]),
+            (
+                "a.lua",
+                "function love.draw() end\nlocal function run() end\nM.jump = function() end",
+                vec!["love.draw", "run", "M.jump"],
+            ),
+            ("a.gml", "function jump(a) { return a; }", vec!["jump"]),
+            (
+                "a.gd",
+                "signal died\nfunc jump():\n\tgo()\n\nclass B:\n\tfunc hit():\n\t\tpass\n",
+                vec!["a.died", "a.jump", "a.B", "a.B.hit"],
+            ),
+        ] {
+            let found: Vec<String> = symbols(path, code).into_iter().map(|symbol| symbol.name).collect();
+            assert_eq!(found, names, "{path}");
+        }
+    }
+
+    #[test]
+    fn names_what_vanished_but_not_what_was_renamed_or_moved() {
+        let old = "def jump(p):\n  p.speed = p.power * 3\n  p.grounded = False\n\ndef run(p):\n  p.x += p.speed\n";
+        assert_eq!(lost("a.py", old, "def run(p):\n  p.x += p.speed\n"), ["function jump"]);
+        assert!(lost("a.py", old, &old.replace("jump", "leap")).is_empty());
+        let inlined = "def run(p):\n  p.speed = p.power * 3\n  p.grounded = False\n  p.x += p.speed\n";
+        assert!(lost("a.py", old, inlined).is_empty());
+        let stub = "def jump(p):\n  pass\n\ndef run(p):\n  p.x += p.speed\n";
+        assert_eq!(lost("a.py", old, stub), ["function jump (now empty)"]);
+        let hidden = "def jump(p):\n  # p.speed = p.power * 3\n  pass\n\ndef run(p):\n  p.x += p.speed\n";
+        assert_eq!(lost("a.py", old, hidden), ["function jump (now empty)"]);
+        let moved = compare(&files(&[("a.py", old)]), &files(&[("b.py", old)]));
+        assert!(moved.lost.is_empty(), "{moved:?}");
+    }
+
+    #[test]
+    fn a_lost_type_counts_its_functions() {
+        let old = "class Enemy { void Hunt() { Go(1, 2); } void Die() { Drop(3, 4); } }";
+        let changes = compare(&files(&[("a.cs", old)]), &files(&[("a.cs", "class Other { }")]));
+        assert_eq!(changes.lost.len(), 1);
+        assert_eq!((changes.lost[0].what.as_str(), changes.lost[0].points), ("type Enemy", 11.0));
+    }
+
+    #[test]
+    fn notices_scenes_assets_and_emptied_levels() {
+        let level = "[node name=\"A\"]\n[node name=\"B\"]\n[node name=\"C\"]\n";
+        let before = files(&[("level.tscn", level), ("art/a.png", "pixels"), ("art/b.png", "more"), ("c.wav", "beep")]);
+        let after = files(&[("level.tscn", "[node name=\"A\"]\n"), ("art/a.webp", "small"), ("sound/c.wav", "beep")]);
+        let lost: Vec<String> = compare(&before, &after).lost.into_iter().map(|loss| loss.what).collect();
+        assert_eq!(lost, ["asset art/b.png", "2 of the 3 objects in scene level.tscn"]);
+    }
+
+    #[test]
+    fn changed_tests_inside_code_are_named() {
+        let old = "fn run() {}\n#[test]\nfn works() { assert_eq!(1, run()); }\n";
+        let changes = compare(&files(&[("a.rs", old)]), &files(&[("a.rs", "fn run() {}\n#[test]\nfn works() {}\n")]));
+        assert_eq!(changes.tests, ["works in a.rs"]);
+        assert!(changes.lost.is_empty());
+    }
+}
