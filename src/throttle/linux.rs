@@ -10,7 +10,7 @@ use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt::Write;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::DirBuilderExt;
+use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -42,7 +42,7 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     let mut words = vec!["sh".into(), "-c".into(), START.into(), "sh".into(), folder.0.clone().into_os_string()];
     let mut script = "dir=$1; shift\nset -e\n".to_string();
     let folder_of_game = game.parent().unwrap_or(Path::new("/"));
-    let (properties, checks) = properties(limits, folder_of_game);
+    let (properties, checks) = properties(limits, folder_of_game)?;
     if !properties.is_empty() {
         need("systemd-run", "systemd")?;
         let unit = format!("{id}.scope");
@@ -98,8 +98,10 @@ pub fn reset() -> Result<Vec<String>> {
     journal::reset()
 }
 
+type Checks = Vec<(&'static str, &'static str)>;
+
 /// What systemd should limit, and the files that show whether it did.
-fn properties(limits: &Limits, folder: &Path) -> (Vec<OsString>, Vec<(&'static str, &'static str)>) {
+fn properties(limits: &Limits, folder: &Path) -> Result<(Vec<OsString>, Checks)> {
     let (mut properties, mut checks) = (vec![], vec![]);
     if let Some(percent) = limits.cpu_percent {
         let share = percent * limits.cores.unwrap_or_else(super::all_cores);
@@ -114,15 +116,25 @@ fn properties(limits: &Limits, folder: &Path) -> (Vec<OsString>, Vec<(&'static s
         checks.push(("memory.max", "memory"));
     }
     if let Some(speed) = limits.disk_mbps {
+        let disk = mount_point(folder);
+        ensure!(
+            !disk.to_string_lossy().contains(' '),
+            "systemd cannot limit a disk whose path has a space: {}",
+            disk.display()
+        );
         for name in ["IOReadBandwidthMax", "IOWriteBandwidthMax"] {
-            let mut property = OsString::from(format!("{name}=\""));
-            property.push(folder);
-            property.push(format!("\" {speed}M"));
-            properties.push(property);
+            properties.push(format!("{name}={} {speed}M", disk.display()).into());
         }
         checks.push(("io.max", "disk speed"));
     }
-    (properties, checks)
+    Ok((properties, checks))
+}
+
+/// The top folder of the disk a folder is on.
+fn mount_point(folder: &Path) -> PathBuf {
+    let disk = |path: &Path| std::fs::metadata(path).map(|data| data.dev()).ok();
+    let same = folder.ancestors().take_while(|parent| disk(parent) == disk(folder));
+    same.last().unwrap_or(folder).to_path_buf()
 }
 
 /// Runs inside the game's own network, where it may change everything and nobody else notices.
@@ -307,7 +319,7 @@ mod tests {
     fn a_tiny_cpu_share_gets_a_longer_period() {
         let share = |cpu_percent, cores| {
             let limits = Limits { cpu_percent: Some(cpu_percent), cores: Some(cores), ..Default::default() };
-            properties(&limits, Path::new("/")).0
+            properties(&limits, Path::new("/")).unwrap().0
         };
         assert_eq!(share(50, 2), ["CPUQuota=100%", "CPUQuotaPeriodSec=10ms"]);
         assert_eq!(share(1, 1), ["CPUQuota=1%", "CPUQuotaPeriodSec=100ms"]);
