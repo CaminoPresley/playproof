@@ -1,0 +1,10 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Libraries inside playproof</title>
+<h1>Libraries inside playproof</h1>
+<p>playproof is built on the work of these projects. Thank you.</p>
+{{#each licenses}}
+<h2>{{name}}</h2>
+<ul>{{#each used_by}}<li>{{crate.name}} {{crate.version}}</li>{{/each}}</ul>
+<pre>{{text}}</pre>
+{{/each}}
