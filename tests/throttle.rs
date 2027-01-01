@@ -25,8 +25,11 @@ fn job() {
     let number: u64 = number.parse().unwrap();
     match name {
         "burn" => {
-            let done = burn(number, Duration::from_secs(2));
-            println!("cpu time {} ms", cpu_time());
+            // Windows lets a program overdraw in its first moments.
+            burn(number, Duration::from_secs(1));
+            let before = cpu_time();
+            let done = burn(number, Duration::from_secs(3));
+            println!("cpu time {} ms", cpu_time() - before);
             println!("result {done}");
         }
         "allocate" => {
