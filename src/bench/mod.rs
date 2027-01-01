@@ -1,5 +1,7 @@
 //! Runs a game and measures it.
 pub mod frames;
+#[cfg(target_os = "macos")]
+pub mod frames_macos;
 
 use crate::throttle::Limits;
 use crate::{Context, Outcome, config};
