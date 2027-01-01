@@ -1,4 +1,7 @@
 //! Runs a game on simulated weaker hardware or a bad network.
+#[cfg(target_os = "macos")]
+pub mod macos;
+
 use crate::{Context, Outcome};
 use anyhow::{Result, bail};
 use serde::{Deserialize, Serialize};

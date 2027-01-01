@@ -1,0 +1,266 @@
+//! Limits on macOS, which has no cgroups: what the system cannot hold a game to is refused.
+//!
+//! - CPU: the game is paused and continued many times a second. It gets every core, but only for its share of
+//!   the time, so each thread looks slower. macOS has no way to hold a program to some of the cores.
+//! - Memory: a game that goes over the limit is killed, as the system does when memory runs out. macOS can set
+//!   such a limit itself (`taskpolicy -m`), but only for the first process and not for what that one starts.
+//! - Network: dummynet pipes, for the whole computer and with administrator rights.
+use super::{Limits, Network, Running, Undo};
+use crate::tools;
+use anyhow::{Context, Result, bail, ensure};
+use std::io::{ErrorKind, Write};
+use std::os::unix::process::CommandExt;
+use std::process::{Command, Stdio};
+use std::sync::Arc;
+use std::sync::atomic::{AtomicBool, Ordering};
+use std::time::{Duration, Instant};
+
+pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
+    let Limits { cpu_percent, cores, memory_mb, network, gpu_mhz, disk_mbps } = limits;
+    ensure!(cores.is_none(), "macOS cannot limit a game to a number of cores. Use a CPU limit instead");
+    ensure!(gpu_mhz.is_none(), "macOS cannot set the GPU's clock speed");
+    ensure!(disk_mbps.is_none(), "macOS cannot limit a game's disk speed");
+    ensure!(cpu_percent.is_none_or(|percent| (1..=100).contains(&percent)), "the CPU limit must be 1 to 100 percent");
+    ensure!(*memory_mb != Some(0), "the memory limit must be above 0 MB");
+
+    let mut undo: Vec<Undo> = vec![];
+    if let Some(network) = network {
+        let shaping = Shaping::start(network)?;
+        undo.push(Box::new(move || drop(shaping)));
+        run_as_the_real_user(&mut command)?;
+    }
+    let cpu_percent = cpu_percent.filter(|&percent| percent < 100);
+    let watched = cpu_percent.is_some() || memory_mb.is_some();
+    if watched {
+        // A process group of its own, so that whatever the game starts is limited too.
+        command.process_group(0);
+    }
+    let name = command.get_program().to_string_lossy().into_owned();
+    // Leaving early drops `undo`, and with it the network limit.
+    let child = command.spawn().with_context(|| format!("cannot start {name}"))?;
+    if watched {
+        let watch = Watch { group: child.id() as i32, cpu_percent, memory_mb: *memory_mb };
+        let stop = Arc::new(AtomicBool::new(false));
+        let thread = std::thread::spawn({
+            let stop = stop.clone();
+            move || watch.run(&stop)
+        });
+        undo.push(Box::new(move || {
+            stop.store(true, Ordering::Relaxed);
+            let _ = thread.join();
+        }));
+    }
+    Ok(Running::new(child, undo))
+}
+
+struct Watch {
+    group: i32,
+    cpu_percent: Option<u32>,
+    memory_mb: Option<u64>,
+}
+
+impl Watch {
+    fn run(&self, stop: &AtomicBool) {
+        // Ctrl-C does not reach a game in its own group, so this one stops it if playproof ends first: the pipe
+        // closes when we are gone, whatever the reason.
+        let guard = Command::new("/bin/sh")
+            .args(["-c", "read _; kill -KILL -- -$0", &self.group.to_string()])
+            .stdin(Stdio::piped())
+            .process_group(0)
+            .spawn();
+        self.hold(stop);
+        if let Ok(mut guard) = guard {
+            let _ = guard.kill();
+            let _ = guard.wait();
+        }
+    }
+
+    /// Keeps the game within its limits until it ends, or until `stop`. Then nothing of it is left.
+    fn hold(&self, stop: &AtomicBool) {
+        // Short enough to fit inside a frame. Below 10% the period grows, as a turn under 1 ms is not exact.
+        let share = f64::from(self.cpu_percent.unwrap_or(100)) / 100.0;
+        let period = Duration::from_millis(10).max(Duration::from_millis(1).div_f64(share));
+        let pause = period.mul_f64(1.0 - share);
+        wake_on_time();
+        let mut next = Instant::now();
+        while !stop.load(Ordering::Relaxed) {
+            if let Some(limit) = self.memory_mb
+                && memory(self.group) > limit << 20
+            {
+                eprintln!("The game went over its memory limit of {limit} MB and was stopped.");
+                break;
+            }
+            if self.cpu_percent.is_some() && !self.signal(libc::SIGSTOP) {
+                return;
+            }
+            // Fixed points in time, so that a late wake-up does not add up. Start over after a long sleep.
+            next = next.max(Instant::now() - period);
+            sleep_until(next + pause);
+            if !self.signal(libc::SIGCONT) {
+                return;
+            }
+            next += period;
+            sleep_until(next);
+        }
+        self.signal(libc::SIGKILL);
+    }
+
+    /// False when nothing in the group runs any more.
+    fn signal(&self, signal: i32) -> bool {
+        // SAFETY: plain system call. The group is the game's own, and we stop at the first sign that it is gone.
+        unsafe { libc::killpg(self.group, signal) == 0 }
+    }
+}
+
+/// Makes this thread a real-time one. macOS may otherwise let it sleep up to half as long again, and
+/// then the turns swallow each other: a 25% limit gave the game 4%. Without the right to it, limits are less exact.
+fn wake_on_time() {
+    // In ticks, which are 42 ns on Apple chips and 1 ns on Intel: both give a length that macOS accepts.
+    let mut policy =
+        libc::thread_time_constraint_policy { period: 0, computation: 100_000, constraint: 200_000, preemptible: 1 };
+    // SAFETY: the type and its size belong to this policy, and the thread is our own.
+    unsafe {
+        libc::thread_policy_set(
+            libc::pthread_mach_thread_np(libc::pthread_self()),
+            libc::THREAD_TIME_CONSTRAINT_POLICY as u32,
+            (&raw mut policy).cast(),
+            libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
+        );
+    }
+}
+
+fn sleep_until(time: Instant) {
+    std::thread::sleep(time.saturating_duration_since(Instant::now()));
+}
+
+/// The bytes a process group uses, counted as Activity Monitor and the system's own limits do. Includes Metal's.
+fn memory(group: i32) -> u64 {
+    let mut pids = [0i32; 1024];
+    // SAFETY: the system writes at most the given number of bytes into `pids`.
+    unsafe { libc::proc_listpgrppids(group, pids.as_mut_ptr().cast(), size_of_val(&pids) as i32) };
+    pids.into_iter().filter(|&pid| pid > 0).map(footprint).sum()
+}
+
+fn footprint(pid: i32) -> u64 {
+    // SAFETY: an all-zero value is valid, and the version number matches the type the system fills in.
+    unsafe {
+        let mut usage: libc::rusage_info_v4 = std::mem::zeroed();
+        let done = libc::proc_pid_rusage(pid, libc::RUSAGE_INFO_V4, (&raw mut usage).cast());
+        if done == 0 { usage.ri_phys_footprint } else { 0 }
+    }
+}
+
+/// Holds the pf rules while a network limit is in force, and pf's token once we have switched pf on. The system
+/// empties this folder when it starts, and forgets the limit at the same moment.
+const JOURNAL: &str = "/var/run/playproof-network.conf";
+/// Under Apple's own anchor, so the computer's main rules stay as they are.
+const ANCHOR: &str = "com.apple/playproof";
+const PIPES: [&str; 2] = ["21001", "21002"];
+const TOKEN: &str = "# token ";
+
+/// A network limit in force. Dropping it undoes it.
+struct Shaping;
+
+impl Shaping {
+    fn start(network: &Network) -> Result<Self> {
+        let pipes = pipes(network)?;
+        ensure!(
+            is_root(),
+            "limiting the network changes the whole computer and needs administrator rights: run playproof with sudo"
+        );
+        let mut journal = match std::fs::File::create_new(JOURNAL) {
+            Err(error) if error.kind() == ErrorKind::AlreadyExists => bail!(
+                "a network limit is already in force. If no other playproof is running, undo it with `playproof throttle --reset`"
+            ),
+            journal => journal.with_context(|| format!("cannot write {JOURNAL}"))?,
+        };
+        // From here on, leaving early undoes what was done.
+        let shaping = Self;
+        journal.write_all(rules().as_bytes())?;
+        journal.sync_all()?;
+        for (number, settings) in PIPES.iter().zip(pipes) {
+            system("dnctl", &[&["pipe", number, "config"], &*settings.split(' ').collect::<Vec<_>>()].concat())?;
+        }
+        let enabled = system("pfctl", &["-E"])?;
+        let token = enabled.lines().find_map(|line| line.strip_prefix("Token : ")).context("pf gave no token")?;
+        writeln!(journal, "{TOKEN}{token}")?;
+        system("pfctl", &["-a", ANCHOR, "-f", JOURNAL])?;
+        ensure!(
+            system("pfctl", &["-s", "dummynet"])?.contains("com.apple/*"),
+            "this computer's firewall rules leave out Apple's `dummynet-anchor \"com.apple/*\"`, so a network limit would do nothing"
+        );
+        Ok(shaping)
+    }
+}
+
+impl Drop for Shaping {
+    fn drop(&mut self) {
+        if let Err(error) = reset() {
+            eprintln!("The network limit is still in force: {error:#}. Undo it with `playproof throttle --reset`.");
+        }
+    }
+}
+
+/// Undoes what a playproof that could not clean up has left behind. Returns what was undone.
+pub fn reset() -> Result<Vec<String>> {
+    let journal = match std::fs::read_to_string(JOURNAL) {
+        Err(error) if error.kind() == ErrorKind::NotFound => return Ok(vec![]),
+        journal => journal.with_context(|| format!("cannot read {JOURNAL}"))?,
+    };
+    ensure!(is_root(), "undoing the network limit needs administrator rights: run playproof with sudo");
+    // Try every step, whatever the one before did. The journal goes last, and only when all of them worked.
+    let mut steps = vec![system("pfctl", &["-a", ANCHOR, "-F", "dummynet"])];
+    for number in PIPES {
+        // Only a pipe that exists can be deleted, and we may have been stopped before making it.
+        steps.push(system("dnctl", &["pipe", number, "config"]));
+        steps.push(system("dnctl", &["pipe", "delete", number]));
+    }
+    if let Some(token) = journal.lines().find_map(|line| line.strip_prefix(TOKEN)) {
+        // An earlier reset may have handed the token back already.
+        let released = system("pfctl", &["-X", token]);
+        steps.push(
+            released.or_else(|e| if e.to_string().contains("token invalid") { Ok(String::new()) } else { Err(e) }),
+        );
+    }
+    steps.into_iter().collect::<Result<Vec<_>>>()?;
+    std::fs::remove_file(JOURNAL).with_context(|| format!("cannot remove {JOURNAL}"))?;
+    Ok(vec!["network limit".into()])
+}
+
+/// The pipe out and the pipe in. Half the lag goes each way, so a ping takes `lag_ms` longer.
+pub fn pipes(network: &Network) -> Result<[String; 2]> {
+    let Network { lag_ms, loss_percent, kbps } = network;
+    ensure!((0.0..=100.0).contains(loss_percent), "the packet loss must be 0 to 100 percent");
+    ensure!(*kbps != Some(0), "the network speed must be above 0 kbps");
+    let speed = kbps.map(|kbps| format!(" bw {kbps}Kbit/s")).unwrap_or_default();
+    Ok([lag_ms.div_ceil(2), lag_ms / 2].map(|delay| format!("delay {delay}ms plr {}{speed}", loss_percent / 100.0)))
+}
+
+/// Traffic inside the computer passes "out" and "in" on each way, so it takes only the pipe out.
+pub fn rules() -> String {
+    let [out, into] = PIPES;
+    format!("dummynet out quick all pipe {out}\ndummynet in quick on ! lo0 all pipe {into}\n")
+}
+
+/// Under sudo the game would own its save files as root. Start it as the person who called sudo.
+fn run_as_the_real_user(command: &mut Command) -> Result<()> {
+    let id =
+        |name| std::env::var(name).ok().map(|id| id.parse::<u32>().with_context(|| format!("{name} is no number")));
+    if let (Some(user), Some(group)) = (id("SUDO_UID").transpose()?, id("SUDO_GID").transpose()?) {
+        command.uid(user).gid(group);
+    }
+    Ok(())
+}
+
+fn is_root() -> bool {
+    // SAFETY: always succeeds and touches no memory.
+    unsafe { libc::geteuid() == 0 }
+}
+
+/// Runs one of the system's network tools. They print what they did on either output.
+fn system(program: &str, arguments: &[&str]) -> Result<String> {
+    let folder = if program == "pfctl" { "/sbin" } else { "/usr/sbin" };
+    let output = tools::capture(Command::new(format!("{folder}/{program}")).args(arguments), Duration::from_secs(10))?;
+    ensure!(output.success(), "`{program} {}` failed: {}", arguments.join(" "), output.stderr.trim());
+    Ok(output.stdout + &output.stderr)
+}
