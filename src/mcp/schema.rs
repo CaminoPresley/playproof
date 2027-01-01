@@ -9,6 +9,17 @@ use std::any::TypeId;
 
 const SUBCOMMAND: &str = "subcommand";
 const TIMEOUT: &str = "timeout_seconds";
+const FOLDER: &str = "run_in";
+
+/// A tool call, ready to run.
+#[derive(Debug)]
+pub struct Call {
+    pub arguments: Vec<String>,
+    /// How many seconds the agent allows.
+    pub seconds: Option<u64>,
+    /// Where to run it. Some commands work on the folder they run in.
+    pub folder: Option<String>,
+}
 
 impl Served {
     /// The options an agent may use.
@@ -107,6 +118,8 @@ pub fn input(tool: &Served) -> JsonObject {
             }
         }
     }
+    let text = "Run the command in this folder, as if after `cd`: the game's folder, for commands that take no path";
+    properties.insert(FOLDER.into(), json!({ "type": "string", "description": text }));
     let text = format!("Stop it after this many seconds (default: {})", tool.minutes * 60);
     properties.insert(TIMEOUT.into(), json!({ "type": "integer", "minimum": 1, "description": text }));
     let schema = json!({
@@ -118,8 +131,8 @@ pub fn input(tool: &Served) -> JsonObject {
     }
 }
 
-/// The command line for a tool call, and how many seconds the agent allows.
-pub fn arguments(tool: &Served, mut given: JsonObject) -> Result<(Vec<String>, Option<u64>)> {
+/// The command line for a tool call.
+pub fn arguments(tool: &Served, mut given: JsonObject) -> Result<Call> {
     // An agent that writes null means "not set".
     given.retain(|_, value| !value.is_null());
     let seconds = match given.remove(TIMEOUT) {
@@ -127,6 +140,11 @@ pub fn arguments(tool: &Served, mut given: JsonObject) -> Result<(Vec<String>, O
             let seconds = value.as_f64().filter(|it| *it >= 1.0 && *it <= 1e7);
             Some(seconds.with_context(|| format!("{TIMEOUT} must be a number of seconds, 1 or more"))? as u64)
         }
+        None => None,
+    };
+    let folder = match given.remove(FOLDER) {
+        Some(Value::String(folder)) if std::path::Path::new(&folder).is_dir() => Some(folder),
+        Some(other) => bail!("{FOLDER} is not a folder: {other}"),
         None => None,
     };
     let mut line = vec!["--json".to_string(), tool.command.get_name().to_string()];
@@ -144,10 +162,10 @@ pub fn arguments(tool: &Served, mut given: JsonObject) -> Result<(Vec<String>, O
     }
     push_positionals(tool, chosen, &mut given, &mut line)?;
     if let Some(unknown) = given.keys().next() {
-        let known: Vec<_> = tool.options(chosen).map(|arg| arg.get_id().as_str()).chain([TIMEOUT]).collect();
+        let known: Vec<_> = tool.options(chosen).map(|arg| arg.get_id().as_str()).chain([FOLDER, TIMEOUT]).collect();
         bail!("{} {} has no option {unknown}. It has: {}", tool.name, chosen.get_name(), known.join(", "));
     }
-    Ok((line, seconds))
+    Ok(Call { arguments: line, seconds, folder })
 }
 
 fn push_options(tool: &Served, command: &Command, given: &mut JsonObject, line: &mut Vec<String>) -> Result<()> {
@@ -271,7 +289,7 @@ mod tests {
 
     fn line(tool: &Served, given: Value) -> Result<String> {
         let Value::Object(given) = given else { panic!("not an object") };
-        arguments(tool, given).map(|(line, _)| line.join(" "))
+        arguments(tool, given).map(|call| call.arguments.join(" "))
     }
 
     #[test]

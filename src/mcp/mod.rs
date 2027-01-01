@@ -185,10 +185,10 @@ impl ServerHandler for Server {
         };
         // Everything the agent can fix goes into the result: many clients hide protocol errors from it.
         let answer = match schema::arguments(tool, request.arguments.unwrap_or_default()) {
-            Ok((arguments, seconds)) => {
-                let limit = Duration::from_secs(seconds.unwrap_or(tool.minutes * 60));
+            Ok(call) => {
+                let limit = Duration::from_secs(call.seconds.unwrap_or(tool.minutes * 60));
                 let game = (tool.effect == Effect::RunsGame).then_some(&self.game);
-                run::call(&self.program, &arguments, limit, game, self.closing.subscribe(), &context).await
+                run::call(&self.program, &call, limit, game, self.closing.subscribe(), &context).await
             }
             Err(error) => Err(error),
         };

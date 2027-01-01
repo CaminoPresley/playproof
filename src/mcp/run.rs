@@ -1,4 +1,5 @@
 //! Runs playproof for one tool call: progress while it works, and a clean stop when time is up or the client leaves.
+use super::schema::Call;
 use anyhow::{Context as _, Result, bail};
 use rmcp::RoleServer;
 use rmcp::model::ProgressNotificationParam;
@@ -23,7 +24,7 @@ type Notes = Arc<Mutex<Vec<String>>>;
 
 pub async fn call(
     program: &Path,
-    arguments: &[String],
+    call: &Call,
     limit: Duration,
     game: Option<&tokio::sync::Mutex<()>>,
     mut closing: tokio::sync::watch::Receiver<bool>,
@@ -49,8 +50,12 @@ pub async fn call(
         }
         None => None,
     };
-    let mut child = Command::new(program)
-        .args(arguments)
+    let mut command = Command::new(program);
+    if let Some(folder) = &call.folder {
+        command.current_dir(folder);
+    }
+    let mut child = command
+        .args(&call.arguments)
         .stdin(Stdio::null())
         .stdout(Stdio::piped())
         .stderr(Stdio::piped())

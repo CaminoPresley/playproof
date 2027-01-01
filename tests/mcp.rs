@@ -170,6 +170,18 @@ fn a_call_gives_the_answer_of_the_command_line() {
     let (failed, text) = client.call(4, "ext", json!({ "subcommand": "list", "colour": "red" }));
     assert!(failed && text.contains("no option colour"), "{text}");
 
+    // A command works on the folder that the agent names.
+    let game = home.path().join("game");
+    std::fs::create_dir(&game).unwrap();
+    std::fs::write(game.join("Player.cs"), "// FIXME").unwrap();
+    if which::which(if cfg!(windows) { "python" } else { "python3" }).is_ok() {
+        let run = json!({ "subcommand": "run", "name": "mine", "action": "scan", "run_in": game });
+        let (failed, text) = client.call(6, "ext", run);
+        assert!(!failed && text.contains("Player.cs"), "{text}");
+    }
+    let (failed, text) = client.call(7, "ext", json!({ "subcommand": "list", "run_in": "/no/such/folder" }));
+    assert!(failed && text.contains("is not a folder"), "{text}");
+
     // The answer "no" is an answer, not a failure.
     std::fs::create_dir(home.path().join("extensions/empty")).unwrap();
     client.start(5, "ext", json!({ "subcommand": "check", "name": "empty" }));
