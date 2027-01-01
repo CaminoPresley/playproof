@@ -1,6 +1,6 @@
 //! Windows: a job object limits CPU, cores and memory for the game alone. clumsy slows the network for the whole
 //! computer.
-use super::{Limits, Network, Running, Undo, gpu, journal, permission, release};
+use super::{Limits, Network, Running, Undo, gpu, journal, release};
 use crate::tools;
 use anyhow::{Context as _, Result, bail, ensure};
 use std::mem::{size_of, zeroed};
@@ -145,7 +145,6 @@ fn check(good: bool, problem: &'static str) -> Result<()> {
 }
 
 fn slow_network(network: &Network) -> Result<Undo> {
-    permission("a network limit")?;
     let clumsy = tools::find("clumsy")
         .context("clumsy not found: it slows the network on Windows (https://jagt.github.io/clumsy)")?;
     ensure!(!journal::is_running(&clumsy)?, "clumsy is already running: close it first");

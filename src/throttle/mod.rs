@@ -6,17 +6,20 @@ pub mod search;
 
 // One file per system, each with the same two functions: `apply` and `reset`.
 #[cfg(target_os = "linux")]
-#[path = "linux.rs"]
-mod system;
+mod linux;
+#[cfg(target_os = "linux")]
+use linux as system;
 #[cfg(windows)]
-#[path = "windows.rs"]
-mod system;
+mod windows;
+#[cfg(windows)]
+use windows as system;
 /// Hides macos.rs from rustfmt, which stops when a file is missing: it is written on another branch.
 macro_rules! macos {
     () => {
         #[cfg(target_os = "macos")]
-        #[path = "macos.rs"]
-        mod system;
+        pub mod macos;
+        #[cfg(target_os = "macos")]
+        use macos as system;
     };
 }
 macos!();
@@ -271,6 +274,10 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
         let name = command.get_program().to_string_lossy().into_owned();
         return Ok(Running::new(command.spawn().with_context(|| format!("cannot start {name}"))?, vec![]));
     }
+    // Linux gives the game a network of its own.
+    if limits.network.is_some() && !cfg!(target_os = "linux") {
+        permission("a network limit")?;
+    }
     system::apply(limits, command)
 }
 
@@ -319,15 +326,13 @@ pub fn run(args: Args, ctx: &Context) -> Result<Outcome> {
         bench::measure(&bench::Plan { root: root.clone(), settings: settings.clone(), limits: limits.clone() }, ctx)
     };
     if let Some(what) = args.squeeze {
-        if what == search::Squeeze::Lag {
-            can_lag(&what.set(&limits, 100))?;
-        }
+        try_out(&what.first(&limits))?;
         let report = search::squeeze(what, &limits, target, &mut measure)?;
         ctx.print(&report, search::SqueezeReport::text)?;
         return Ok(if report.fails_at_start { Outcome::Bad } else { Outcome::Good });
     }
     if args.shake {
-        let report = search::shake(&limits, &can_lag, &mut measure)?;
+        let report = search::shake(&limits, &try_out, &mut measure)?;
         ctx.print(&report, search::ShakeReport::text)?;
         return Ok(if report.failures > 0 { Outcome::Bad } else { Outcome::Good });
     }
@@ -353,8 +358,8 @@ pub fn run(args: Args, ctx: &Context) -> Result<Outcome> {
     Ok(if status.success() { Outcome::Good } else { Outcome::Bad })
 }
 
-/// Tries lag on a program that ends at once, to know before a long test whether it works here.
-fn can_lag(limits: &Limits) -> Result<()> {
+/// Tries limits on a program that ends at once, to know before a long test whether they work here.
+fn try_out(limits: &Limits) -> Result<()> {
     let mut command = Command::new(std::env::current_exe()?);
     command.arg("--version").stdin(Stdio::null()).stdout(Stdio::null()).stderr(Stdio::null());
     apply(limits, command).map(drop)

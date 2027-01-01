@@ -21,7 +21,8 @@ impl Profile {
     pub fn limits(self) -> Limits {
         // A computer with fewer cores than the profile already is that weak.
         let device = |cores: u32, cpu, memory| Limits {
-            cores: Some(cores.min(all_cores())),
+            // macOS cannot give a game fewer cores.
+            cores: (!cfg!(target_os = "macos")).then(|| cores.min(all_cores())),
             cpu_percent: Some(cpu),
             memory_mb: Some(memory),
             ..Default::default()

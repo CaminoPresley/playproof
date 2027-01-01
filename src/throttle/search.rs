@@ -26,7 +26,7 @@ impl Squeeze {
         }
     }
 
-    pub fn set(self, limits: &Limits, value: u64) -> Limits {
+    fn set(self, limits: &Limits, value: u64) -> Limits {
         let mut limits = limits.clone();
         match self {
             Self::Cpu => limits.cpu_percent = Some(value as u32),
@@ -35,6 +35,11 @@ impl Squeeze {
             Self::Lag => limits.network.get_or_insert_default().lag_ms = value as u32,
         }
         limits
+    }
+
+    /// The first step, to see whether this kind of limit works here at all.
+    pub fn first(self, limits: &Limits) -> Limits {
+        self.values(limits, 1000.0).first().map_or_else(|| limits.clone(), |&value| self.set(limits, value))
     }
 
     /// From easy to hard, starting below what the game has now.
@@ -217,20 +222,23 @@ pub struct ShakeReport {
     pub notes: Vec<String>,
 }
 
-/// Runs the game under settings that change which thread or message comes first. `can_lag` says whether lag works here.
-pub fn shake(limits: &Limits, can_lag: &dyn Fn(&Limits) -> Result<()>, measure: &mut Measure) -> Result<ShakeReport> {
+/// Runs the game under settings that change which thread or message comes first. `try_out` says whether
+/// limits work here.
+pub fn shake(limits: &Limits, try_out: &dyn Fn(&Limits) -> Result<()>, measure: &mut Measure) -> Result<ShakeReport> {
     let mut report = ShakeReport { settings: vec![], failures: 0, notes: vec![] };
-    let lag = Squeeze::Lag.set(limits, 200);
-    let lag_works = match can_lag(&lag) {
-        Ok(()) => true,
-        // Lag that was asked for is not left out.
-        Err(error) if limits.network.is_some() => return Err(error),
+    let mut works = |what: Squeeze, value, asked| match try_out(&what.set(limits, value)) {
+        Ok(()) => Ok(true),
+        // A limit that was asked for is not left out.
+        Err(error) if asked => Err(error),
         Err(error) => {
-            report.notes.push(format!("Runs with lag were skipped: {error:#}"));
-            false
+            let name = if what == Squeeze::Lag { "Lag" } else { "Fewer cores" };
+            report.notes.push(format!("{name} could not be tried: {error:#}"));
+            Ok(false)
         }
     };
-    for setting in settings(limits, lag_works) {
+    let cores = works(Squeeze::Cores, 1, limits.cores.is_some())?;
+    let lag = works(Squeeze::Lag, 200, limits.network.is_some())?;
+    for setting in settings(limits, cores, lag) {
         add_notes(&mut report.notes, &warnings(&setting));
         let result = measure(&setting)?;
         if result.runs.is_empty() {
@@ -253,7 +261,7 @@ pub fn shake(limits: &Limits, can_lag: &dyn Fn(&Limits) -> Result<()>, measure: 
 
 /// A CPU share counts all allowed cores together, so small ones come with few cores: one thread would not notice 15% of
 /// 12 cores. One core makes threads take turns, a small CPU share stops them at odd moments, and lag delays messages.
-fn settings(base: &Limits, lag: bool) -> Vec<Limits> {
+fn settings(base: &Limits, fewer_cores: bool, lag: bool) -> Vec<Limits> {
     let plan: [(Option<u32>, Option<u32>, u32); 10] = [
         (None, None, 0),
         (Some(1), None, 0),
@@ -269,6 +277,7 @@ fn settings(base: &Limits, lag: bool) -> Vec<Limits> {
     let all = base.cores.unwrap_or_else(all_cores);
     let mut settings: Vec<Limits> = vec![];
     for (cores, cpu, lag_ms) in plan {
+        let cores = cores.filter(|_| fewer_cores);
         if (lag_ms > 0 && !lag) || cores.is_some_and(|cores| cores > all) {
             continue;
         }
@@ -396,10 +405,11 @@ mod tests {
 
     #[test]
     fn shake_says_when_lag_is_left_out() {
-        let no_lag = |_: &Limits| Err(anyhow!("no clumsy"));
+        let no_lag = |limits: &Limits| if limits.network.is_some() { Err(anyhow!("no clumsy")) } else { Ok(()) };
         let found = shake(&Limits::default(), &no_lag, &mut |_| Ok(report(Ending::Ok, 60.0))).unwrap();
         assert!(found.settings.iter().all(|shaken| shaken.limits.network.is_none()));
         assert!(found.notes.iter().any(|note| note.contains("no clumsy")));
+        assert!(found.settings.iter().any(|shaken| shaken.limits.cores == Some(1)));
         let asked = Limits { network: Some(Network { lag_ms: 9, ..Default::default() }), ..Default::default() };
         assert!(shake(&asked, &no_lag, &mut |_| Ok(report(Ending::Ok, 60.0))).is_err());
     }

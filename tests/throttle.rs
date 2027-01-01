@@ -297,7 +297,10 @@ fn shake_finds_a_race_that_needs_a_slow_cpu() {
             work(100);
             rounds += 100;
         }
-        let no_lag = |_: &Limits| Err(anyhow::anyhow!("not in this test"));
+        let no_lag = |limits: &Limits| {
+            anyhow::ensure!(limits.network.is_none(), "not in this test");
+            Ok(())
+        };
         let job = format!("race {rounds}");
         let mut play_race = |limits: &Limits| {
             let fine = play(limits, &job)?.status.success();
