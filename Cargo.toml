@@ -1,0 +1,31 @@
+[package]
+name = "playproof"
+version = "0.1.0"
+edition = "2024"
+rust-version = "1.95"
+license = "MIT"
+description = "Finds bugs, race conditions and slow spots in games, and keeps only the AI changes that really help."
+repository = "https://github.com/CaminoPresley/playproof"
+exclude = ["samples", ".github"]
+
+[dependencies]
+anyhow = "1"
+ast-grep-config = "0.51.4"
+ast-grep-core = "0.51.4"
+ast-grep-language = "0.51.4"
+clap = { version = "4.6", features = ["derive"] }
+ignore = "0.4"
+globset = "0.4"
+serde = { version = "1", features = ["derive"] }
+serde_json = { version = "1", features = ["preserve_order"] }
+sha2 = "0.10"
+sysinfo = "0.40"
+toml = "0.9"
+which = "8"
+
+[dev-dependencies]
+tempfile = "3"
+
+[profile.release]
+lto = "thin"
+strip = true
