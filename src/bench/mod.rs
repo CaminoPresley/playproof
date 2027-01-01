@@ -1,14 +1,25 @@
 //! Runs a game and measures it.
+mod command;
 pub mod frames;
+#[cfg(any(target_os = "linux", test))]
+#[cfg_attr(not(target_os = "linux"), allow(dead_code))]
+mod frames_linux;
+#[cfg(windows)]
+mod frames_windows;
+pub mod input;
+#[cfg(windows)]
+mod input_windows;
+mod play;
+mod stats;
+mod usage;
 
 use crate::throttle::Limits;
-use crate::{Context, Outcome, config};
-use anyhow::{Result, bail};
+use crate::{Context, config};
+use anyhow::{Result, bail, ensure};
+pub use command::{Args, run};
 use serde::{Deserialize, Serialize};
+pub use stats::compare;
 use std::path::PathBuf;
-
-#[derive(clap::Args)]
-pub struct Args {}
 
 /// One benchmark to run.
 #[derive(Clone, Debug)]
@@ -93,14 +104,81 @@ pub struct Change {
     pub verdict: Verdict,
 }
 
-pub fn measure(_plan: &Plan, _ctx: &Context) -> Result<Report> {
-    bail!("not built yet")
+/// Plays the game `runs` times and measures each run.
+pub fn measure(plan: &Plan, ctx: &Context) -> Result<Report> {
+    let settings = &plan.settings;
+    ensure!(!settings.command.is_empty(), "there is no game to run: set `command` under [bench] in {}", config::FILE);
+    ensure!(settings.runs > 0, "a benchmark needs at least one run");
+    // The limits keep a typing mistake from looking like a hang.
+    ensure!((0.0..=86_400.0).contains(&settings.warmup), "`warmup` must be a number of seconds");
+    ensure!(settings.duration > 0.0 && settings.duration <= 86_400.0, "`duration` must be a number of seconds");
+    let recording = match &settings.inputs {
+        Some(file) => {
+            input::supported()?;
+            Some(input::Recording::load(&plan.root.join(file))?)
+        }
+        None => None,
+    };
+    let gpu = usage::Gpu::open();
+    let (mut runs, mut notes, mut sources) = (vec![], vec![], vec![]);
+    for number in 1..=settings.runs {
+        ctx.note(format!("run {number} of {}", settings.runs));
+        let played = play::play(plan, recording.as_ref(), gpu.as_ref())?;
+        let all = played.notes.into_iter().chain(played.spoiled.iter().map(|why| format!("left out: {why}")));
+        for note in all {
+            ctx.note(format!("  {note}"));
+            notes.push((number, note));
+        }
+        if played.spoiled.is_none() {
+            runs.push(played.run);
+            sources.push(played.source);
+        }
+    }
+    let mut notes = gather(notes, settings.runs);
+    if runs.is_empty() {
+        bail!("no run got its inputs: {}", notes.join("; "));
+    }
+    if gpu.is_none() {
+        notes.push("no GPU use: it is read from NVIDIA's driver, which is not here or does not answer".into());
+    } else {
+        notes.push("GPU use counts every program on the card, not only the game".into());
+    }
+    if let Some(inputs) = recording.and_then(|recording| recording.events.last().copied())
+        && inputs.at < settings.warmup + settings.duration
+    {
+        notes.push(format!("the recorded inputs end after {:.0} s, before the measurement does", inputs.at));
+    }
+    sources.sort();
+    sources.dedup();
+    if sources.len() > 1 {
+        notes.push("the runs got their frame times in different ways, which makes them harder to compare".into());
+    }
+    let summary = stats::summarize(&runs);
+    notes.extend(summary.fps.and_then(cap));
+    Ok(Report { runs, summary, frame_source: sources.join(", "), notes })
 }
 
-pub fn compare(_before: &Report, _after: &Report) -> Vec<Change> {
-    vec![]
+/// The same note from every run is one note.
+fn gather(notes: Vec<(usize, String)>, runs: usize) -> Vec<String> {
+    let mut gathered: Vec<(String, Vec<usize>)> = vec![];
+    for (number, note) in notes {
+        match gathered.iter_mut().find(|(known, _)| *known == note) {
+            Some((_, numbers)) => numbers.push(number),
+            None => gathered.push((note, vec![number])),
+        }
+    }
+    let text = gathered.into_iter().map(|(note, numbers)| {
+        let list = numbers.iter().map(usize::to_string).collect::<Vec<_>>().join(", ");
+        if numbers.len() == runs { note } else { format!("run {list}: {note}") }
+    });
+    text.collect()
 }
 
-pub fn run(_args: Args, _ctx: &Context) -> Result<Outcome> {
-    bail!("not built yet")
+/// A frame cap hides every gain, so it is worth a warning.
+fn cap(fps: f64) -> Option<String> {
+    let caps = [30.0, 60.0, 75.0, 90.0, 120.0, 144.0, 165.0, 240.0];
+    let cap = caps.into_iter().find(|cap| (fps - cap).abs() < cap * 0.005)?;
+    Some(format!(
+        "FPS sits at {cap}, which looks like a frame cap or VSync. It hides speed changes: turn it off to compare"
+    ))
 }
