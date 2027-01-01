@@ -30,11 +30,11 @@ fn benchmark(random: &mut Random, runs: usize, speed: f64, noise: f64) -> Report
     let mut all = vec![];
     for _ in 0..runs {
         let usual = random.vary(10.0 / speed, noise).max(1.0);
-        let mut frame_ms: Vec<f64> = (0..600).map(|_| random.vary(usual, 0.08).max(0.5)).collect();
+        let mut frame_ms: Vec<f64> = (0..500).map(|_| random.vary(usual, 0.08).max(0.5)).collect();
         let (load, cpu) = (random.vary(3.0, noise * 2.0), random.vary(120.0, noise));
         let (peak, growth, gpu) = (random.vary(900.0, 0.01), random.vary(5.0, 1.0), random.vary(70.0, noise * 2.0));
         let stutters = random.vary(3.0, 0.6).max(0.0) as usize;
-        (0..stutters).for_each(|n| frame_ms[n * 60 + 20] += 40.0);
+        (0..stutters).for_each(|n| frame_ms[(n * 50 + 20) % 500] += 40.0);
         if random.flat() < 0.1 {
             frame_ms.iter_mut().for_each(|ms| *ms *= 1.15);
         }

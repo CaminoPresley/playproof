@@ -85,6 +85,24 @@ pub fn failed(run: &Run) -> bool {
     matches!(run.ending, Ending::Crashed | Ending::Froze)
 }
 
+/// Starts the note about other programs. `compare` finds their share through it in saved reports.
+const OTHERS: &str = "other programs used ";
+
+/// Warns when this computer had more to do than the game.
+pub fn disturbance(others: &[f64]) -> Option<String> {
+    let share = if others.is_empty() { 0.0 } else { mean(others) };
+    (share >= 10.0).then(|| {
+        format!(
+            "{OTHERS}{share:.0}% of this computer meanwhile, so small changes cannot be seen: close them to compare"
+        )
+    })
+}
+
+fn others(report: &Report) -> f64 {
+    let share = report.notes.iter().find_map(|note| note.strip_prefix(OTHERS)?.split('%').next()?.parse().ok());
+    share.unwrap_or_default()
+}
+
 /// How one number is judged.
 struct Metric {
     name: &'static str,
@@ -92,13 +110,14 @@ struct Metric {
     higher_is_better: bool,
     /// Differences below this share never count: the computer itself drifts that much between two benchmarks.
     floor_percent: f64,
-    /// Percentages are of this value at least, because 2 stutters after 1 are not "100% worse".
+    /// Percentages are of this value at least, because 2 stutters after 1 are not "100% worse". 0 for FPS, which is
+    /// compared as a ratio.
     scale: f64,
 }
 
 const METRICS: [Metric; 8] = [
-    Metric { name: "fps", value: fps, higher_is_better: true, floor_percent: 2.0, scale: 1.0 },
-    Metric { name: "low_1_percent_fps", value: low_1_percent, higher_is_better: true, floor_percent: 5.0, scale: 1.0 },
+    Metric { name: "fps", value: fps, higher_is_better: true, floor_percent: 2.0, scale: 0.0 },
+    Metric { name: "low_1_percent_fps", value: low_1_percent, higher_is_better: true, floor_percent: 5.0, scale: 0.0 },
     Metric {
         name: "stutters_per_minute",
         value: stutters_per_minute,
@@ -146,29 +165,49 @@ const METRICS: [Metric; 8] = [
 /// The differences between two reports. Runs are compared, not frames: frames within one run are alike, so counting
 /// them would make chance look like proof.
 pub fn compare(before: &Report, after: &Report) -> Vec<Change> {
+    // Runs are minutes apart, and two reports may be days apart. What others take from the game changes in between,
+    // and the variation between neighbouring runs does not show that.
+    let others = others(before).max(others(after));
     let changes = METRICS.iter().filter_map(|metric| {
         let old = values(&before.runs, metric.value);
         let new = values(&after.runs, metric.value);
-        if old.is_empty() || new.is_empty() {
-            return None;
-        }
-        let scale = mean(&old).abs().max(metric.scale);
-        let sign = if metric.higher_is_better { 100.0 } else { -100.0 };
-        let gain = (mean(&new) - mean(&old)) / scale * sign;
-        let (noise, known) = match band(&old, &new) {
-            Some(band) => ((band / scale * 100.0).max(metric.floor_percent), true),
-            None => (100.0_f64.max(gain.abs()), false),
-        };
-        Some(Change {
-            metric: metric.name.into(),
-            before: mean(&old),
-            after: mean(&new),
-            gain_percent: gain,
-            noise_percent: noise,
-            verdict: if known { verdict(gain, noise) } else { Verdict::Same },
-        })
+        let drift = if metric.name.starts_with("memory") { 0.0 } else { others };
+        (!old.is_empty() && !new.is_empty()).then(|| metric.judge(&old, &new, drift))
     });
     changes.chain(failures(before, after)).collect()
+}
+
+impl Metric {
+    fn judge(&self, old: &[f64], new: &[f64], drift: f64) -> Change {
+        // FPS varies in proportion: a build at 400 FPS swings twice as far as one at 200. Logarithms turn that into
+        // equal swings, and the same step up and down into the same number.
+        let ratio = self.scale == 0.0 && old.iter().chain(new).all(|&value| value > 0.0);
+        let (before, after, gain, noise);
+        let band = if ratio {
+            let logs = |values: &[f64]| values.iter().map(|value| value.ln()).collect::<Vec<_>>();
+            let (old, new) = (logs(old), logs(new));
+            (before, after) = (mean(&old).exp(), mean(&new).exp());
+            let sign = if after < before { -1.0 } else { 1.0 };
+            let band = band(&old, &new);
+            let wide = band.unwrap_or_default().max((self.floor_percent / 100.0).ln_1p()) + (drift / 100.0).ln_1p();
+            noise = ((sign * wide).exp_m1() * 100.0).abs();
+            gain = (after / before - 1.0) * 100.0;
+            band
+        } else {
+            (before, after) = (mean(old), mean(new));
+            let scale = before.abs().max(self.scale);
+            let band = band(old, new);
+            noise = (band.unwrap_or_default() / scale * 100.0).max(self.floor_percent) + drift;
+            gain = (after - before) / scale * 100.0;
+            band
+        };
+        let gain = if self.higher_is_better { gain } else { -gain };
+        let (noise, verdict) = match band {
+            Some(_) => (noise, verdict(gain, noise)),
+            None => (gain.abs().max(100.0), Verdict::Same),
+        };
+        Change { metric: self.name.into(), before, after, gain_percent: gain, noise_percent: noise, verdict }
+    }
 }
 
 fn verdict(gain: f64, noise: f64) -> Verdict {
@@ -179,47 +218,30 @@ fn verdict(gain: f64, noise: f64) -> Verdict {
     }
 }
 
-/// How far apart two averages of equal builds can be by chance: Welch's t-test. Each number may be wrong once in
-/// 200 comparisons, so that all eight together stay below one in 20. None when a side has a single run, which says
-/// nothing about its variation.
+/// How far apart two averages of equal builds can be by chance: Student's t-test. Each number may be wrong once in
+/// 500 comparisons, so that all eight together stay well below one in 20, even when a run is disturbed. Both sides share one variation, because the
+/// question is whether they are the same build. None when a side has a single run, which says nothing about it.
 fn band(a: &[f64], b: &[f64]) -> Option<f64> {
     if a.len() < 2 || b.len() < 2 {
         return None;
     }
-    let share = |values: &[f64]| {
-        let middle = mean(values);
-        let size = values.len() as f64;
-        values.iter().map(|value| (value - middle).powi(2)).sum::<f64>() / (size - 1.0) / size
-    };
-    let (x, y) = (share(a), share(b));
-    if x + y == 0.0 {
-        return Some(0.0);
-    }
-    let freedom = (x + y).powi(2) / (x * x / (a.len() - 1) as f64 + y * y / (b.len() - 1) as f64);
-    Some(student(freedom) * (x + y).sqrt())
+    let squares = |values: &[f64]| values.iter().map(|value| (value - mean(values)).powi(2)).sum::<f64>();
+    let freedom = a.len() + b.len() - 2;
+    let variance = (squares(a) + squares(b)) / freedom as f64;
+    Some(student(freedom) * (variance * (1.0 / a.len() as f64 + 1.0 / b.len() as f64)).sqrt())
 }
 
-/// Student's t for a two-sided chance of 0.5%. Between two entries the wider one is used.
-fn student(freedom: f64) -> f64 {
-    const TABLE: [(f64, f64); 15] = [
-        (30.0, 3.030),
-        (20.0, 3.153),
-        (15.0, 3.286),
-        (12.0, 3.428),
-        (11.0, 3.497),
-        (10.0, 3.581),
-        (9.0, 3.690),
-        (8.0, 3.833),
-        (7.0, 4.029),
-        (6.0, 4.317),
-        (5.0, 4.773),
-        (4.0, 5.598),
-        (3.0, 7.453),
-        (2.0, 14.089),
-        (1.0, 127.32),
-    ];
-    // Rounding may put a whole number just below itself.
-    TABLE.iter().find(|(least, _)| freedom + 1e-6 >= *least).map_or(127.32, |(_, t)| *t)
+/// Student's t for a two-sided chance of 0.2%. Between two entries the wider one is used.
+fn student(freedom: usize) -> f64 {
+    const FIRST: [f64; 12] = [318.31, 22.327, 10.215, 7.173, 5.893, 5.208, 4.785, 4.501, 4.297, 4.144, 4.025, 3.930];
+    match freedom {
+        0 => f64::MAX,
+        1..=12 => FIRST[freedom - 1],
+        13..15 => 3.930,
+        15..20 => 3.733,
+        20..30 => 3.552,
+        _ => 3.385,
+    }
 }
 
 /// Crashes and freezes, as shares of the runs in percent. 2.4 standard errors: three failures in three runs after
@@ -289,7 +311,8 @@ mod tests {
     fn a_leak_grows_and_a_single_load_does_not() {
         let samples = |memory: fn(f64) -> f64| -> Vec<Sample> {
             let at = (0..2000).map(|n| n as f64 / 100.0);
-            at.map(|at| Sample { at, cpu: 0.0, memory_mb: memory(at), gpu_percent: None }).collect()
+            at.map(|at| Sample { at, cpu: 0.0, memory_mb: memory(at), gpu_percent: None, computer_percent: 0.0 })
+                .collect()
         };
         assert!((growth(&samples(|at| 300.0 + at * 2.0)) - 120.0).abs() < 1e-6);
         assert_eq!(growth(&samples(|at| if at < 4.0 { 300.0 } else { 800.0 })), 0.0);
@@ -304,6 +327,17 @@ mod tests {
         assert!((summary.fps.unwrap() - 100.0).abs() < 1e-9);
         assert_eq!(summary.failures, 1);
         assert!(summarize(&[crashed]).fps.is_some());
+    }
+
+    #[test]
+    fn a_busy_computer_widens_the_band() {
+        let quiet = report(&[Ending::Ok; 5]);
+        let mut busy = quiet.clone();
+        assert!(disturbance(&[4.0, 6.0]).is_none());
+        busy.notes.extend(disturbance(&[20.0, 40.0]));
+        let noise = |a: &Report, b: &Report| compare(a, b)[0].noise_percent;
+        assert!((noise(&quiet, &busy) - (1.02 * 1.3 - 1.0) * 100.0).abs() < 1e-9);
+        assert_eq!(noise(&quiet, &busy), noise(&busy, &quiet));
     }
 
     fn report(endings: &[Ending]) -> Report {

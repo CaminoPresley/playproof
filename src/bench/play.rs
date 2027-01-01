@@ -4,7 +4,7 @@ use super::input;
 use super::usage::{Family, Gpu, Sample};
 use super::{Ending, Plan, Run, stats};
 use crate::throttle::{self, Limits, Running};
-use crate::tools;
+use crate::{config, tools};
 use anyhow::{Context as _, Result, bail};
 use std::fs::File;
 use std::path::{Path, PathBuf};
@@ -23,6 +23,8 @@ pub struct Played {
     pub notes: Vec<String>,
     /// Set when the inputs were not replayed as recorded, so this run cannot be compared with the others.
     pub spoiled: Option<String>,
+    /// How much of this computer other programs used, in percent.
+    pub others: f64,
 }
 
 /// A started game.
@@ -123,6 +125,7 @@ impl Pulse {
 }
 
 pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>) -> Result<Played> {
+    let taken = gpu.and_then(Gpu::taken).unwrap_or_default();
     let folder = tempfile::tempdir()?;
     let (mut sources, mut problems) = frames::sources(folder.path());
     let mut game = Game::start(plan, folder.path(), |command| {
@@ -144,12 +147,58 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
     }
     let replay = recording.map(|recording| input::Replay::start(recording, game.family.alive.clone())).transpose()?;
 
+    let mut notes = vec![];
+    let (ending, ended, samples) = watch(&mut game, &mut sources, &plan.settings, gpu, &mut notes)?;
+    let mut spoiled = replay.and_then(|replay| replay.stop().err());
+    if ending != Ending::Ok {
+        // The failure is the news. It also takes the window away, which the replay then complains about.
+        notes.extend(spoiled.take());
+    }
+    let (source, frames, sees_first) = collect(sources, &late, &mut problems);
+    game.stop();
+    if source == "none" {
+        notes.push(format!("no frame times, so no FPS: {}", problems.join("; ")));
+    }
+
     let settings = &plan.settings;
+    let load_seconds = frames.first().filter(|_| sees_first).map(|frame| frame.at);
+    if let Some(load) = load_seconds.filter(|&load| load > settings.warmup) {
+        notes.push(format!("the first frame came after {load:.1} s, later than the warmup: raise `warmup`"));
+    }
+    let measured: Vec<Sample> = samples.iter().copied().filter(|sample| sample.at >= settings.warmup).collect();
+    let busy = if measured.len() > 1 { &measured } else { &samples };
+    let window = settings.warmup..(settings.warmup + settings.duration).min(ended);
+    let gpu: Vec<f64> = measured.iter().filter_map(|sample| sample.gpu_percent).collect();
+    let run = Run {
+        ending,
+        frame_ms: frames.iter().filter(|frame| window.contains(&frame.at)).map(|frame| frame.ms).collect(),
+        load_seconds,
+        cpu_percent: match (busy.first(), busy.last()) {
+            (Some(first), Some(last)) if last.at > first.at => (last.cpu - first.cpu) / (last.at - first.at) * 100.0,
+            _ => 0.0,
+        },
+        memory_peak_mb: samples.iter().map(|sample| sample.memory_mb).fold(0.0, f64::max),
+        memory_growth_mb_per_minute: stats::growth(&measured),
+        gpu_percent: (!gpu.is_empty()).then(|| gpu.iter().sum::<f64>() / gpu.len() as f64),
+    };
+    let cores = std::thread::available_parallelism().map_or(1, usize::from) as f64;
+    let computer = busy.iter().map(|sample| sample.computer_percent).sum::<f64>() / busy.len().max(1) as f64;
+    let others = (computer - run.cpu_percent / cores).max(taken);
+    Ok(Played { run, source, notes, spoiled, others })
+}
+
+/// Follows the game until the measurement is over or the game is. Returns how and when it ended.
+fn watch(
+    game: &mut Game,
+    sources: &mut [Box<dyn FrameSource>],
+    settings: &config::Bench,
+    gpu: Option<&Gpu>,
+    notes: &mut Vec<String>,
+) -> Result<(Ending, f64, Vec<Sample>)> {
     let end = settings.warmup + settings.duration;
     let mut pulses: Vec<Pulse> = sources.iter().map(|_| Pulse::default()).collect();
     let mut samples: Vec<Sample> = vec![];
     let mut hung_since = None;
-    let mut notes = vec![];
     let (ending, ended) = loop {
         let now = game.start.elapsed().as_secs_f64();
         if let Some(status) = game.ended()? {
@@ -198,41 +247,11 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
         }
         std::thread::sleep(TICK);
     };
-    let mut spoiled = replay.and_then(|replay| replay.stop().err());
-    if ending != Ending::Ok {
-        // The failure is the news. It also takes the window away, which the replay then complains about.
-        notes.extend(spoiled.take());
-    }
+    // Only the game's own log may arrive late for a reason its maker can fix.
     if pulses.first().is_some_and(|pulse| pulse.in_parts) {
         notes.push("the frame log arrives in big parts, so a freeze cannot be seen: flush it after every frame".into());
     }
-    let (source, frames, sees_first) = collect(sources, &late, &mut problems);
-    game.stop();
-    if source == "none" {
-        notes.push(format!("no frame times, so no FPS: {}", problems.join("; ")));
-    }
-
-    let load_seconds = frames.first().filter(|_| sees_first).map(|frame| frame.at);
-    if let Some(load) = load_seconds.filter(|&load| load > settings.warmup) {
-        notes.push(format!("the first frame came after {load:.1} s, later than the warmup: raise `warmup`"));
-    }
-    let measured: Vec<Sample> = samples.iter().copied().filter(|sample| sample.at >= settings.warmup).collect();
-    let busy = if measured.len() > 1 { &measured } else { &samples };
-    let window = settings.warmup..end.min(ended);
-    let gpu: Vec<f64> = measured.iter().filter_map(|sample| sample.gpu_percent).collect();
-    let run = Run {
-        ending,
-        frame_ms: frames.iter().filter(|frame| window.contains(&frame.at)).map(|frame| frame.ms).collect(),
-        load_seconds,
-        cpu_percent: match (busy.first(), busy.last()) {
-            (Some(first), Some(last)) if last.at > first.at => (last.cpu - first.cpu) / (last.at - first.at) * 100.0,
-            _ => 0.0,
-        },
-        memory_peak_mb: samples.iter().map(|sample| sample.memory_mb).fold(0.0, f64::max),
-        memory_growth_mb_per_minute: stats::growth(&measured),
-        gpu_percent: (!gpu.is_empty()).then(|| gpu.iter().sum::<f64>() / gpu.len() as f64),
-    };
-    Ok(Played { run, source, notes, spoiled })
+    Ok((ending, ended, samples))
 }
 
 /// The frames of the best source that has any, and whether it saw the first one.

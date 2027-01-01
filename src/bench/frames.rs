@@ -117,13 +117,15 @@ impl FrameLog {
     }
 
     fn read(&mut self) {
-        let now = self.start.elapsed().as_secs_f64();
-        self.take(now);
+        let lines = self.tail.lines();
+        // The clock comes after the reading, which a busy disk can hold up while the game writes on. The other way
+        // round, lines would seem to come from the future.
+        self.take(lines, self.start.elapsed().as_secs_f64());
     }
 
-    fn take(&mut self, now: f64) {
+    fn take(&mut self, lines: Vec<String>, now: f64) {
         let before = self.ms.len();
-        for line in self.tail.lines().iter().filter(|line| !line.is_empty()) {
+        for line in lines.iter().filter(|line| !line.is_empty()) {
             // Some languages write 16,7 on a computer set to French or German.
             match line.replace(',', ".").parse::<f64>() {
                 Ok(ms) if ms.is_finite() && ms >= 0.0 => {
@@ -221,7 +223,8 @@ mod tests {
         let path = folder.path().join("frames.txt");
         std::fs::write(&path, text).unwrap();
         let mut log = FrameLog::new(path);
-        log.take(now);
+        let lines = log.tail.lines();
+        log.take(lines, now);
         log.frames()
     }
 
@@ -248,7 +251,8 @@ mod tests {
         let mut slow = FrameLog::new(path.clone());
         for second in 1..=5 {
             std::fs::write(&path, lines("0.0167", 60 * second)).unwrap();
-            slow.take(second as f64);
+            let lines = slow.tail.lines();
+            slow.take(lines, second as f64);
         }
         assert!(slow.frames().is_err());
     }

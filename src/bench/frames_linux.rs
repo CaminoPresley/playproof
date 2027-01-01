@@ -23,10 +23,9 @@ impl MangoHud {
 
     /// The log with the most frames.
     fn read(&mut self) -> Option<&Log> {
-        let now = self.start.elapsed().as_secs_f64();
         for path in std::fs::read_dir(&self.folder).into_iter().flatten().flatten().map(|entry| entry.path()) {
             if path.extension().is_some_and(|kind| kind == "csv") && !path.to_string_lossy().ends_with("_summary.csv") {
-                self.logs.entry(path.clone()).or_insert_with(|| Log::new(path)).read(now);
+                self.logs.entry(path.clone()).or_insert_with(|| Log::new(path)).read(self.start);
             }
         }
         self.logs.values().max_by_key(|log| log.rows.len())
@@ -94,8 +93,14 @@ impl Log {
         Self { tail: Tail::new(path), columns: None, rows: vec![], began: f64::MAX }
     }
 
-    fn read(&mut self, now: f64) {
-        for line in self.tail.lines() {
+    fn read(&mut self, start: Instant) {
+        let lines = self.tail.lines();
+        // After the reading, which a busy disk can hold up while the game writes on.
+        self.take(lines, start.elapsed().as_secs_f64());
+    }
+
+    fn take(&mut self, lines: Vec<String>, now: f64) {
+        for line in lines {
             let Some((columns, places)) = &self.columns else {
                 // Two lines about the computer come first.
                 let columns = Columns::new(&line);
@@ -141,7 +146,8 @@ mod tests {
             let rows = format!("60,{time},5,500000000\n60,{time},5,516500000\n");
             std::fs::write(&path, format!("os,cpu\nLinux,Ryzen\nfps,frametime,cpu_load,elapsed\n{rows}")).unwrap();
             let mut log = Log::new(path);
-            log.read(2.5165);
+            let lines = log.tail.lines();
+            log.take(lines, 2.5165);
             let frames = log.frames();
             assert_eq!(frames.len(), 2);
             assert!((frames[0].ms - 16.5).abs() < 1e-9, "{unit}");

@@ -1,5 +1,5 @@
 //! CPU, memory and GPU use of a game and every program it started.
-use nvml_wrapper::Nvml;
+use nvml_wrapper::{Nvml, enum_wrappers::device::Clock};
 use std::collections::BTreeMap;
 use std::sync::{Arc, Mutex};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
@@ -14,6 +14,8 @@ pub struct Sample {
     pub cpu: f64,
     pub memory_mb: f64,
     pub gpu_percent: Option<f64>,
+    /// How busy all cores together are, with every program on this computer.
+    pub computer_percent: f64,
 }
 
 struct Member {
@@ -53,6 +55,7 @@ impl Family {
     pub fn update(&mut self) -> Vec<u32> {
         let light = ProcessRefreshKind::nothing().without_tasks();
         self.system.refresh_processes_specifics(ProcessesToUpdate::All, true, light);
+        self.system.refresh_cpu_usage();
         let mut joined = vec![];
         // Again until nobody new turns up, because a new member may have children already.
         loop {
@@ -106,6 +109,7 @@ impl Family {
             cpu: members.clone().map(|member| member.cpu_ms as f64 / 1000.0).sum(),
             memory_mb: members.map(|member| member.memory as f64 / MB).sum(),
             gpu_percent: gpu.and_then(Gpu::percent),
+            computer_percent: self.system.global_cpu_usage().into(),
         }
     }
 
@@ -140,5 +144,17 @@ impl Gpu {
         let cards = 0..self.0.device_count().ok()?;
         let busy = cards.filter_map(|card| Some(self.0.device_by_index(card).ok()?.utilization_rates().ok()?.gpu));
         busy.max().map(f64::from)
+    }
+
+    /// How much of the busiest card is taken, as a share of its full speed. An idle card slows down, and a little
+    /// work then keeps it "40% busy".
+    pub fn taken(&self) -> Option<f64> {
+        let taken = (0..self.0.device_count().ok()?).filter_map(|card| {
+            let card = self.0.device_by_index(card).ok()?;
+            let speed =
+                card.clock_info(Clock::Graphics).ok()? as f64 / card.max_clock_info(Clock::Graphics).ok()? as f64;
+            Some(f64::from(card.utilization_rates().ok()?.gpu) * speed.min(1.0))
+        });
+        taken.max_by(f64::total_cmp)
     }
 }

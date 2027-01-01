@@ -120,7 +120,7 @@ pub fn measure(plan: &Plan, ctx: &Context) -> Result<Report> {
         None => None,
     };
     let gpu = usage::Gpu::open();
-    let (mut runs, mut notes, mut sources) = (vec![], vec![], vec![]);
+    let (mut runs, mut notes, mut sources, mut others) = (vec![], vec![], vec![], vec![]);
     for number in 1..=settings.runs {
         ctx.note(format!("run {number} of {}", settings.runs));
         let played = play::play(plan, recording.as_ref(), gpu.as_ref())?;
@@ -132,6 +132,7 @@ pub fn measure(plan: &Plan, ctx: &Context) -> Result<Report> {
         if played.spoiled.is_none() {
             runs.push(played.run);
             sources.push(played.source);
+            others.push(played.others);
         }
     }
     let mut notes = gather(notes, settings.runs);
@@ -153,6 +154,7 @@ pub fn measure(plan: &Plan, ctx: &Context) -> Result<Report> {
     if sources.len() > 1 {
         notes.push("the runs got their frame times in different ways, which makes them harder to compare".into());
     }
+    notes.extend(stats::disturbance(&others));
     let summary = stats::summarize(&runs);
     notes.extend(summary.fps.and_then(cap));
     Ok(Report { runs, summary, frame_source: sources.join(", "), notes })
