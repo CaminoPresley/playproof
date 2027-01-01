@@ -68,7 +68,7 @@ pub struct LimitArgs {
     /// Start from a ready-made set of limits; the options below change it
     #[arg(long)]
     pub profile: Option<Profile>,
-    /// Share of the allowed cores' time, 1 to 100. Add --cores: a game that lives on one thread does not notice 50% of 12 cores
+    /// Share of the allowed cores' time, 1 to 100. Add --cores: one thread alone does not notice 50% of 12 cores
     #[arg(long, value_name = "PERCENT")]
     pub cpu: Option<u32>,
     /// CPU cores the game may use. Hyper-threads count too, but separate cores are given first
@@ -158,6 +158,14 @@ impl Limits {
         }
         Ok(())
     }
+}
+
+/// What a reader must know to trust numbers measured under these limits.
+fn warnings(limits: &Limits) -> Vec<String> {
+    // Measured: at 20% of one core the game stands still for up to 470 ms at a time. Linux pauses about 20 ms.
+    let bursts = "Windows gives a CPU share in bursts, with pauses of up to half a second. The average FPS is right, \
+                  but stutters and the slowest 1% are not the game's own.";
+    (cfg!(windows) && limits.cpu_percent.is_some_and(|cpu| cpu < 100)).then(|| bursts.into()).into_iter().collect()
 }
 
 impl fmt::Display for Limits {
@@ -279,6 +287,7 @@ struct Played {
     /// None when a signal ended it.
     exit_code: Option<i32>,
     seconds: f64,
+    notes: Vec<String>,
 }
 
 pub fn run(args: Args, ctx: &Context) -> Result<Outcome> {
@@ -334,10 +343,12 @@ pub fn run(args: Args, ctx: &Context) -> Result<Outcome> {
     let seconds = start.elapsed().as_secs_f64();
     drop(running);
     let ending = if status.success() { Ending::Ok } else { Ending::Crashed };
-    let played = Played { command: settings.command, limits, ending, exit_code: status.code(), seconds };
+    let notes = warnings(&limits);
+    let played = Played { command: settings.command, limits, ending, exit_code: status.code(), seconds, notes };
     ctx.print(&played, |played| {
         let how = if status.success() { "ended normally".into() } else { format!("failed ({status})") };
-        format!("The game {how} after {seconds:.1} s with {}.", played.limits)
+        let notes: String = played.notes.iter().map(|note| format!("\nNote: {note}")).collect();
+        format!("The game {how} after {seconds:.1} s with {}.{notes}", played.limits)
     })?;
     Ok(if status.success() { Outcome::Good } else { Outcome::Bad })
 }

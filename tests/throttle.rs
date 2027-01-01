@@ -87,13 +87,14 @@ fn frames(time: Duration) -> u64 {
     count * 1000 / time.as_millis() as u64
 }
 
-/// A pretend race condition: the loader gets 250 ms of real time, and nobody checks whether it is done.
+/// A pretend race condition: each level gets 250 ms of real time to load, and nobody checks whether it is done.
 fn race(rounds: u64) {
-    burn(1, Duration::from_secs(1));
-    let start = Instant::now();
-    work(rounds);
-    if start.elapsed() > Duration::from_millis(250) {
-        std::process::abort();
+    for _ in 0..12 {
+        let start = Instant::now();
+        work(rounds);
+        if start.elapsed() > Duration::from_millis(250) {
+            std::process::abort();
+        }
     }
 }
 

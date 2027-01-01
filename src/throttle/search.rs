@@ -1,6 +1,6 @@
 //! Runs the game many times under different limits: `squeeze` finds the limit it breaks at, `shake` finds the
 //! settings that bring out race conditions. Both get the measuring as a function, so tests can bring their own.
-use super::{Limits, Network, all_cores};
+use super::{Limits, Network, all_cores, warnings};
 use crate::bench::{Ending, Report};
 use anyhow::{Result, bail};
 use serde::Serialize;
@@ -103,13 +103,13 @@ pub fn squeeze(squeezed: Squeeze, limits: &Limits, target_fps: f64, measure: &mu
         notes: vec![],
     };
     let first = measure(limits)?;
-    add_notes(&mut report.notes, &first);
-    if first.summary.fps.is_none() {
+    add_notes(&mut report.notes, &first.notes);
+    if fps(&first).is_none() {
         report.notes.push("No frame times, so only crashes and freezes count, not the target FPS.".into());
     }
     let mut problem = judge(&first, target_fps);
     report.fails_at_start = problem.is_some();
-    report.steps.push(Step { value: None, fps: first.summary.fps, problem: problem.clone() });
+    report.steps.push(Step { value: None, fps: fps(&first), problem: problem.clone() });
     if report.fails_at_start {
         return Ok(report);
     }
@@ -119,6 +119,7 @@ pub fn squeeze(squeezed: Squeeze, limits: &Limits, target_fps: f64, measure: &mu
     }
     for value in values {
         let tight = squeezed.set(limits, value);
+        add_notes(&mut report.notes, &warnings(&tight));
         let mut result = measure(&tight)?;
         problem = judge(&result, target_fps);
         // Low FPS can be another program's fault. A crash is real the first time.
@@ -126,8 +127,8 @@ pub fn squeeze(squeezed: Squeeze, limits: &Limits, target_fps: f64, measure: &mu
             result = measure(&tight)?;
             problem = judge(&result, target_fps);
         }
-        add_notes(&mut report.notes, &result);
-        report.steps.push(Step { value: Some(value), fps: result.summary.fps, problem: problem.clone() });
+        add_notes(&mut report.notes, &result.notes);
+        report.steps.push(Step { value: Some(value), fps: fps(&result), problem: problem.clone() });
         if problem.is_some() {
             report.breaks_at = Some(value);
             break;
@@ -137,9 +138,16 @@ pub fn squeeze(squeezed: Squeeze, limits: &Limits, target_fps: f64, measure: &mu
     Ok(report)
 }
 
+/// The average over all frames. A middle value would hide the pauses of a limited CPU.
+fn fps(report: &Report) -> Option<f64> {
+    let frames = report.runs.iter().flat_map(|run| &run.frame_ms);
+    let (count, ms) = frames.fold((0.0, 0.0), |(count, sum), ms| (count + 1.0, sum + ms));
+    if ms > 0.0 { Some(count * 1000.0 / ms) } else { report.summary.fps }
+}
+
 fn judge(report: &Report, target_fps: f64) -> Option<String> {
     let ended = report.runs.iter().map(|run| run.ending).find(|&ending| ending != Ending::Ok);
-    match (ended, report.summary.fps) {
+    match (ended, fps(report)) {
         (Some(ending), _) => Some(describe(ending).into()),
         (None, Some(fps)) if fps < target_fps => Some(format!("under the target of {target_fps} FPS")),
         _ => None,
@@ -155,8 +163,8 @@ fn describe(ending: Ending) -> &'static str {
     }
 }
 
-fn add_notes(notes: &mut Vec<String>, report: &Report) {
-    for note in &report.notes {
+fn add_notes(notes: &mut Vec<String>, more: &[String]) {
+    for note in more {
         if !notes.contains(note) {
             notes.push(note.clone());
         }
@@ -223,11 +231,12 @@ pub fn shake(limits: &Limits, can_lag: &dyn Fn(&Limits) -> Result<()>, measure: 
         }
     };
     for setting in settings(limits, lag_works) {
+        add_notes(&mut report.notes, &warnings(&setting));
         let result = measure(&setting)?;
         if result.runs.is_empty() {
             bail!("the benchmark returned no runs");
         }
-        add_notes(&mut report.notes, &result);
+        add_notes(&mut report.notes, &result.notes);
         let count = |ending| result.runs.iter().filter(|run| run.ending == ending).count();
         let shaken = Shaken {
             limits: setting,
@@ -332,8 +341,15 @@ mod tests {
         let mut game = |limits: &Limits| Ok(report(Ending::Ok, f64::from(limits.cpu_percent.unwrap_or(100)) * 1.5));
         let found = squeeze(Squeeze::Cpu, &Limits::default(), 60.0, &mut game).unwrap();
         assert_eq!((found.holds_at, found.breaks_at), (Some(40), Some(30)));
-        assert_eq!(found.notes, ["same note"]);
+        assert_eq!(found.notes.iter().filter(|note| *note == "same note").count(), 1);
         assert!(found.text().starts_with("Breaking point: 30% CPU (under the target of 60 FPS)"), "{}", found.text());
+    }
+
+    #[test]
+    fn a_game_that_keeps_pausing_is_slow() {
+        let mut pausing = report(Ending::Ok, 100.0);
+        pausing.runs[0].frame_ms = [vec![10.0; 90], vec![400.0; 9]].concat();
+        assert!(fps(&pausing).unwrap() < 25.0);
     }
 
     #[test]
