@@ -242,16 +242,17 @@ pub fn shake(limits: &Limits, can_lag: &dyn Fn(&Limits) -> Result<()>, measure: 
     Ok(report)
 }
 
-/// One core makes threads take turns, a small CPU share stops them at odd moments, and lag delays messages.
+/// A CPU share counts all allowed cores together, so small ones come with few cores: one thread would not notice 15% of
+/// 12 cores. One core makes threads take turns, a small CPU share stops them at odd moments, and lag delays messages.
 fn settings(base: &Limits, lag: bool) -> Vec<Limits> {
     let plan: [(Option<u32>, Option<u32>, u32); 10] = [
         (None, None, 0),
         (Some(1), None, 0),
         (Some(1), Some(50), 0),
+        (Some(1), Some(20), 0),
         (Some(2), None, 0),
         (Some(2), Some(30), 0),
         (None, Some(50), 0),
-        (None, Some(15), 0),
         (None, None, 50),
         (None, None, 200),
         (Some(1), Some(50), 200),

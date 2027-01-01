@@ -5,8 +5,8 @@ use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::{Path, PathBuf};
 use std::process::Command;
-use std::sync::Once;
 use std::sync::atomic::{AtomicU32, Ordering};
+use std::sync::{Mutex, Once};
 use std::time::Duration;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 
@@ -66,6 +66,7 @@ impl Entry {
 
 impl Drop for Entry {
     fn drop(&mut self) {
+        let _turn = UNDOING.lock();
         match self.change.undo() {
             Ok(_) => drop(std::fs::remove_file(&self.path)),
             Err(error) => eprintln!(
@@ -132,11 +133,16 @@ fn undo_entries(wanted: impl Fn(&Record) -> bool) -> Result<Vec<String>> {
     Ok(undone)
 }
 
+/// One undoing at a time.
+static UNDOING: Mutex<()> = Mutex::new(());
+
 /// Ctrl+C and a closed terminal end the program without dropping anything, so undo from there too.
 fn undo_when_stopped() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let handler = ctrlc::set_handler(|| {
+            // Never let go: the main program must not go on and call a game stopped here a crash.
+            let _turn = UNDOING.lock();
             if let Err(error) = undo_entries(|record| record.pid == std::process::id()) {
                 eprintln!("{error:#}");
             }

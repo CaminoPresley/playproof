@@ -68,7 +68,7 @@ pub struct LimitArgs {
     /// Start from a ready-made set of limits; the options below change it
     #[arg(long)]
     pub profile: Option<Profile>,
-    /// Share of the allowed cores' time, 1 to 100
+    /// Share of the allowed cores' time, 1 to 100. Add --cores: a game that lives on one thread does not notice 50% of 12 cores
     #[arg(long, value_name = "PERCENT")]
     pub cpu: Option<u32>,
     /// CPU cores the game may use. Hyper-threads count too, but separate cores are given first

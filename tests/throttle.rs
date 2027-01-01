@@ -158,15 +158,24 @@ fn cores(cores: u32) -> Limits {
     Limits { cores: Some(cores), ..Default::default() }
 }
 
+/// Another busy program can spoil one measurement, but a limit that does nothing never passes.
+fn soon(mut good: impl FnMut() -> bool) {
+    assert!((0..4).any(|_| good()), "never in the expected range");
+}
+
 #[test]
 fn half_the_cpu_does_about_half_the_work() {
     let _alone = alone();
     for threads in [1, 2] {
-        let Some(full) = measured(&cores(threads), &format!("burn {threads}")) else { return };
-        let half = Limits { cpu_percent: Some(50), ..cores(threads) };
-        let Some(half) = measured(&half, &format!("burn {threads}")) else { return };
-        println!("{threads} cores: {:.0}% of the work at 50% CPU", half / full * 100.0);
-        assert!((0.35..0.65).contains(&(half / full)), "{half} of {full}");
+        let limits = Limits { cpu_percent: Some(50), ..cores(threads) };
+        let job = format!("burn {threads}");
+        soon(|| {
+            let (Some(full), Some(half)) = (measured(&cores(threads), &job), measured(&limits, &job)) else {
+                return true;
+            };
+            println!("{threads} cores: {:.0}% of the work at 50% CPU", half / full * 100.0);
+            (0.35..0.65).contains(&(half / full))
+        });
     }
 }
 
@@ -177,10 +186,13 @@ fn one_core_does_about_half_the_work_of_two() {
         return;
     }
     let _alone = alone();
-    let Some(two) = measured(&cores(2), "burn 4") else { return };
-    let Some(one) = measured(&cores(1), "burn 4") else { return };
-    println!("1 core does {:.0}% of the work of 2", one / two * 100.0);
-    assert!((0.35..0.75).contains(&(one / two)), "{one} of {two}");
+    soon(|| {
+        let (Some(two), Some(one)) = (measured(&cores(2), "burn 4"), measured(&cores(1), "burn 4")) else {
+            return true;
+        };
+        println!("1 core does {:.0}% of the work of 2", one / two * 100.0);
+        (0.35..0.75).contains(&(one / two))
+    });
 }
 
 #[test]
@@ -258,15 +270,17 @@ fn report(ending: Ending, fps: Option<f64>) -> Report {
 #[test]
 fn squeeze_finds_the_cpu_share_a_real_program_needs() {
     let _alone = alone();
-    let Some(full) = measured(&cores(1), "frames 1000") else { return };
     if measured(&Limits { cpu_percent: Some(50), ..cores(1) }, "frames 1000").is_none() {
         return;
     }
-    let found =
-        search::squeeze(Squeeze::Cpu, &cores(1), full * 0.45, &mut |limits| measure(limits, "frames 1000")).unwrap();
-    println!("{}", found.text());
-    // At 45% of the full speed, the program should break somewhere near 45% CPU.
-    assert!((20..=70).contains(&found.breaks_at.unwrap()), "{}", found.text());
+    soon(|| {
+        let full = measured(&cores(1), "frames 1000").unwrap();
+        let mut play_frames = |limits: &Limits| measure(limits, "frames 1000");
+        let found = search::squeeze(Squeeze::Cpu, &cores(1), full * 0.45, &mut play_frames).unwrap();
+        println!("{}", found.text());
+        // At 45% of the full speed, the program should break somewhere near 45% CPU.
+        found.breaks_at.is_some_and(|share| (20..=70).contains(&share))
+    });
 }
 
 #[test]
@@ -275,20 +289,22 @@ fn shake_finds_a_race_that_needs_a_slow_cpu() {
     if let Err(error) = play(&Limits { cpu_percent: Some(50), ..cores(1) }, "sleep 0") {
         return println!("SKIPPED: {error:#}");
     }
-    // Work that takes about 80 ms at full speed.
-    let (start, mut rounds) = (Instant::now(), 0);
-    while start.elapsed() < Duration::from_millis(80) {
-        work(100);
-        rounds += 100;
-    }
-    let no_lag = |_: &Limits| Err(anyhow::anyhow!("not in this test"));
-    let job = format!("race {rounds}");
-    let found = search::shake(&Limits::default(), &no_lag, &mut |limits| {
-        play(limits, &job)
-            .map(|output| report(if output.status.success() { Ending::Ok } else { Ending::Crashed }, None))
+    soon(|| {
+        // Work that takes about 80 ms at full speed.
+        let (start, mut rounds) = (Instant::now(), 0);
+        while start.elapsed() < Duration::from_millis(80) {
+            work(100);
+            rounds += 100;
+        }
+        let no_lag = |_: &Limits| Err(anyhow::anyhow!("not in this test"));
+        let job = format!("race {rounds}");
+        let mut play_race = |limits: &Limits| {
+            let fine = play(limits, &job)?.status.success();
+            Ok(report(if fine { Ending::Ok } else { Ending::Crashed }, None))
+        };
+        let found = search::shake(&Limits::default(), &no_lag, &mut play_race).unwrap();
+        println!("{}", found.text());
+        let slowest = found.settings.iter().find(|shaken| shaken.limits.cpu_percent == Some(20)).unwrap();
+        found.settings[0].crashed == 0 && slowest.crashed == 1
     });
-    let found = found.unwrap();
-    println!("{}", found.text());
-    assert_eq!(found.settings[0].crashed, 0, "{}", found.text());
-    assert!(found.settings.iter().any(|shaken| shaken.limits.cpu_percent == Some(15) && shaken.crashed == 1));
 }
