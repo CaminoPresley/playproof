@@ -17,16 +17,23 @@ clap = { version = "4.6", features = ["derive"] }
 ignore = "0.4"
 globset = "0.4"
 regex = "1"
+rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
 sysinfo = "0.40"
 tempfile = "3"
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "process", "time", "io-util", "sync"] }
 toml = "0.9"
 which = "8"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
 
 [target.'cfg(target_os = "macos")'.dependencies]
 libc = "0.2"
+
+# Enough to read a crash, and much faster to build.
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.release]
 lto = "thin"

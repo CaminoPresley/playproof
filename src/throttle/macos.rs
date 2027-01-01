@@ -80,9 +80,10 @@ impl Watch {
         // Short enough to fit inside a frame. Below 10% the period grows, as a turn under 1 ms is not exact.
         let share = f64::from(self.cpu_percent.unwrap_or(100)) / 100.0;
         let period = Duration::from_millis(10).max(Duration::from_millis(1).div_f64(share));
-        let pause = period.mul_f64(1.0 - share);
         wake_on_time();
-        let mut next = Instant::now();
+        // Counted since `start`: how long the game was allowed to run. Any sleep may last longer than asked, so each
+        // turn is as long as the game is still owed. Otherwise late wake-ups add up, on a busy computer to most of it.
+        let (mut start, mut ran) = (Instant::now(), Duration::ZERO);
         while !stop.load(Ordering::Relaxed) {
             if let Some(limit) = self.memory_mb
                 && memory(self.group) > limit << 20
@@ -90,17 +91,33 @@ impl Watch {
                 eprintln!("The game went over its memory limit of {limit} MB and was stopped.");
                 break;
             }
-            if self.cpu_percent.is_some() && !self.signal(libc::SIGSTOP) {
+            if self.cpu_percent.is_none() {
+                if !self.signal(0) {
+                    return;
+                }
+                std::thread::sleep(period);
+                continue;
+            }
+            if !self.signal(libc::SIGSTOP) {
                 return;
             }
-            // Fixed points in time, so that a late wake-up does not add up. Start over after a long sleep.
-            next = next.max(Instant::now() - period);
-            sleep_until(next + pause);
+            let pause = Instant::now();
+            std::thread::sleep(period.mul_f64(1.0 - share));
+            if pause.elapsed() > Duration::from_secs(1) {
+                // The computer slept. Nobody is owed that time.
+                (start, ran) = (Instant::now() - period.mul_f64(1.0 - share), Duration::ZERO);
+            }
+            let owed = (start.elapsed().as_secs_f64() * share - ran.as_secs_f64()) / (1.0 - share);
+            if owed < 0.0002 {
+                continue;
+            }
+            let turn = Instant::now();
             if !self.signal(libc::SIGCONT) {
                 return;
             }
-            next += period;
-            sleep_until(next);
+            // Paid back over a few turns, so a long delay does not become a long burst at full speed.
+            std::thread::sleep(Duration::from_secs_f64(owed).min(period * 3));
+            ran += turn.elapsed();
         }
         self.signal(libc::SIGKILL);
     }
@@ -127,10 +144,6 @@ fn wake_on_time() {
             libc::THREAD_TIME_CONSTRAINT_POLICY_COUNT,
         );
     }
-}
-
-fn sleep_until(time: Instant) {
-    std::thread::sleep(time.saturating_duration_since(Instant::now()));
 }
 
 /// The bytes a process group uses, counted as Activity Monitor and the system's own limits do. Includes Metal's.

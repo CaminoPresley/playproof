@@ -38,6 +38,7 @@ fn the_cpu_limit_holds_for_the_game_and_what_it_starts() {
     assert_eq!(processes.len(), 2);
     for (_, used) in processes {
         let share = used / seconds;
+        println!("used {:.1}% of a core under a 25% limit", share * 100.0);
         // A busy machine may give it less, and nothing may give it more.
         assert!((0.05..0.28).contains(&share), "used {:.1}% of a core under a 25% limit", share * 100.0);
     }
