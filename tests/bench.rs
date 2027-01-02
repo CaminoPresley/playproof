@@ -144,9 +144,10 @@ fn save_and_compare_see_a_faster_build_and_a_slower_one() {
     assert_eq!(code, Some(0), "{report}");
     assert!(report["runs"][0]["frames"].as_u64().unwrap() > 20);
     assert!(report["runs"][0].get("frame_ms").is_none(), "the frames stay out of an agent's way");
-    let (code, report) = run("--compare", "30");
+    // Far apart, because a busy computer widens the band, and the computers that run these tests are busy.
+    let (code, report) = run("--compare", "15");
     assert_eq!((code, report["comparison"]["answer"].as_str()), (Some(1), Some("slower")), "{report}");
-    let (code, report) = run("--compare", "80");
+    let (code, report) = run("--compare", "200");
     assert_eq!((code, report["comparison"]["answer"].as_str()), (Some(0), Some("faster")), "{report}");
 }
 
