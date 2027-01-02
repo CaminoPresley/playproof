@@ -2,7 +2,7 @@
 use super::judge::Suggestion;
 use crate::scan::Skipped;
 use crate::score::Evaluation;
-use anyhow::{Context as _, Result, bail};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::fs::{File, TryLockError};
 use std::path::{Path, PathBuf};
@@ -83,7 +83,13 @@ impl State {
         let path = folder.join("state.json");
         match std::fs::read_to_string(&path) {
             Ok(text) => {
-                Ok(Some(serde_json::from_str(&text).with_context(|| format!("{} is damaged", path.display()))?))
+                let state: Self =
+                    serde_json::from_str(&text).with_context(|| format!("{} is damaged", path.display()))?;
+                // This folder is deleted later on, so it must not lead anywhere else.
+                let number = state.database.strip_prefix("openevolve-").unwrap_or_default();
+                let good = !number.is_empty() && number.bytes().all(|byte| byte.is_ascii_digit());
+                ensure!(good, "{} is damaged: {:?} is not a database", path.display(), state.database);
+                Ok(Some(state))
             }
             Err(error) if error.kind() == std::io::ErrorKind::NotFound => Ok(None),
             Err(error) => Err(error).with_context(|| format!("cannot read {}", path.display())),

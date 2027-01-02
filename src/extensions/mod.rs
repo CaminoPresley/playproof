@@ -9,7 +9,7 @@ use crate::report::Finding;
 use crate::scan::Skipped;
 use crate::{Context, Outcome, tools};
 use anyhow::{Context as _, Result};
-pub use manifest::{API, Action, Extension, Manifest, interpreter};
+pub use manifest::{API, Action, Extension, Manifest, all, interpreter};
 pub use run::{Reply, ask};
 use serde::Serialize;
 pub use starter::Language;

@@ -11,7 +11,7 @@ use crate::project::{Engine, Project};
 use crate::report::Finding;
 use crate::scan::{self, Skipped};
 use crate::{Context, Outcome, tools};
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use files::Files;
 pub use identify::Kind;
 use identify::{Code, Identity};
@@ -62,8 +62,8 @@ pub fn run(args: Args, ctx: &Context) -> Result<Outcome> {
     let scanner = |project: &Project| scan::scan(project, &Config::default(), &scan::Options::default());
     let report = inspect(&args.path, args.output.as_deref(), &scanner, ctx)?;
     ctx.print(&report, text)?;
-    // Asked for code, and there is none to give.
-    Ok(if args.output.is_some() && report.recovered.is_none() { Outcome::Bad } else { Outcome::Good })
+    // Asked for code and its problems, and there are none to give.
+    Ok(if args.output.is_some() && !report.scanned { Outcome::Bad } else { Outcome::Good })
 }
 
 pub fn inspect(path: &Path, output: Option<&Path>, scanner: Scanner, ctx: &Context) -> Result<Report> {
@@ -115,7 +115,7 @@ pub fn inspect(path: &Path, output: Option<&Path>, scanner: Scanner, ctx: &Conte
         return Ok(report);
     };
 
-    let (folder, made) = prepare(output, &files)?;
+    let (folder, made) = prepare(output, &files, &found.code)?;
     report.recovered = recover::recover(&found, &folder, &mut report.skipped, ctx)?;
     if report.recovered.is_none() {
         if made {
@@ -141,12 +141,18 @@ pub fn inspect(path: &Path, output: Option<&Path>, scanner: Scanner, ctx: &Conte
 }
 
 /// The folder for recovered code: never one with files in it, and never inside the game. Also says if it is new.
-fn prepare(output: &Path, files: &Files) -> Result<(PathBuf, bool)> {
+fn prepare(output: &Path, files: &Files, code: &Code) -> Result<(PathBuf, bool)> {
     let output = std::path::absolute(output)?;
     let exists = output.ancestors().find(|folder| folder.exists()).context("the output folder has no drive")?;
     // A single file says nothing about the folder around it.
-    let inside = files.chosen.is_none() && tools::plain(exists.canonicalize()?).starts_with(&files.root);
-    ensure!(!inside, "choose an output folder outside of {}, so the game stays as it is", files.root.display());
+    let game = match code {
+        Code::Folder(source) => Some(tools::plain(source.canonicalize()?)),
+        _ => None,
+    };
+    let game = game.as_ref().or((files.chosen.is_none()).then_some(&files.root));
+    if let Some(game) = game.filter(|game| exists.canonicalize().is_ok_and(|it| tools::plain(it).starts_with(game))) {
+        bail!("choose an output folder outside of {}, so the game stays as it is", game.display());
+    }
     let made = !output.exists();
     std::fs::create_dir_all(&output).with_context(|| format!("cannot make {}", output.display()))?;
     let folder = tools::plain(output.canonicalize()?);

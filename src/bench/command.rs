@@ -239,7 +239,7 @@ fn record(game: &GameArgs, output: &Path, ctx: &Context) -> Result<Outcome> {
 fn answer(before: &Report, after: &Report, changes: &[Change]) -> Answer {
     let speed = |name: &str| changes.iter().find(|change| change.metric == name).map(|change| change.verdict);
     let measured = |report: &Report| report.runs.iter().filter(|run| stats::fps(run).is_some()).count();
-    if measured(before) < 2 || measured(after) < 2 {
+    if measured(before) < 2 || measured(after) < 2 || before.frame_source != after.frame_source {
         return Answer::Unknown;
     }
     let verdicts = [speed("fps"), speed("low_1_percent_fps")];
@@ -272,9 +272,9 @@ fn text(report: &Report, comparison: Option<&Comparison>) -> String {
         ("frame time", sum.frame_ms, " ms"),
         ("stutters", sum.stutters_per_minute, " per minute"),
         ("load time", sum.load_seconds, " s"),
-        ("CPU", Some(sum.cpu_percent), "% of one core"),
+        ("CPU", sum.cpu_percent, "% of one core"),
         ("memory peak", Some(sum.memory_peak_mb), " MB"),
-        ("memory growth", Some(sum.memory_growth_mb_per_minute), " MB per minute"),
+        ("memory growth", sum.memory_growth_mb_per_minute, " MB per minute"),
         ("GPU", sum.gpu_percent, "%"),
     ];
     let _ = writeln!(out, "{} runs, frame times from: {}", report.runs.len(), report.frame_source);
@@ -292,7 +292,7 @@ fn text(report: &Report, comparison: Option<&Comparison>) -> String {
         Answer::Slower => "really slower",
         Answer::Mixed => "FPS and 1% lows moved in opposite directions",
         Answer::Same => "no real difference in speed: what there is can be normal variation",
-        Answer::Unknown => "cannot say: both reports need frame times from at least two runs",
+        Answer::Unknown => "cannot say: both reports need frame times from at least two runs, taken in the same way",
     };
     let _ = writeln!(out, "\nCompared with the saved report: {answer}");
     for change in &comparison.changes {

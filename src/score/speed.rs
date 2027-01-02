@@ -67,8 +67,25 @@ pub fn new_failure(before: Option<&Report>, after: &Report) -> Option<String> {
     if has > had {
         return Some(format!("The game closed by itself before it could be measured in {has} of {runs} runs."));
     }
-    let lost = before.summary.fps.is_some() && after.summary.fps.is_none();
-    lost.then(|| "The game no longer draws frames that can be measured.".into())
+    if before.summary.fps.is_some() && after.summary.fps.is_none() {
+        return Some("The game no longer draws frames that can be measured.".into());
+    }
+    let ((old_seconds, old_frames), (seconds, frames)) = (played(before)?, played(after)?);
+    // A faster game gets through a fixed number of frames sooner. One that stops sooner does less of both.
+    (seconds < old_seconds * 0.9 && (frames < old_frames * 0.9 || old_frames == 0.0)).then(|| {
+        format!(
+            "The game ended by itself after {seconds:.1} s of the measurement, and it was {old_seconds:.1} s before. \
+             It must play as long as before."
+        )
+    })
+}
+
+/// Seconds and frames of a normal run, on average.
+fn played(report: &Report) -> Option<(f64, f64)> {
+    let good: Vec<_> = report.runs.iter().filter(|run| run.ending == Ending::Ok).collect();
+    let mean = |sum: f64| sum / good.len() as f64;
+    let seconds = mean(good.iter().map(|run| run.measured_seconds).sum());
+    (!good.is_empty()).then(|| (seconds, mean(good.iter().map(|run| run.frame_ms.len() as f64).sum())))
 }
 
 fn was(before: Option<&Report>, count: usize) -> String {
@@ -82,9 +99,9 @@ pub fn add_metrics(metrics: &mut BTreeMap<String, f64>, summary: &Summary) {
         ("frame_ms", summary.frame_ms),
         ("stutters_per_minute", summary.stutters_per_minute),
         ("load_seconds", summary.load_seconds),
-        ("cpu_percent", Some(summary.cpu_percent)),
+        ("cpu_percent", summary.cpu_percent),
         ("memory_peak_mb", Some(summary.memory_peak_mb)),
-        ("memory_growth_mb_per_minute", Some(summary.memory_growth_mb_per_minute)),
+        ("memory_growth_mb_per_minute", summary.memory_growth_mb_per_minute),
         ("gpu_percent", summary.gpu_percent),
         ("crashes_and_freezes", Some(summary.failures as f64)),
     ];
@@ -101,6 +118,28 @@ mod tests {
 
     fn change(metric: &str, before: f64, after: f64, verdict: Verdict) -> Change {
         Change { metric: metric.into(), before, after, gain_percent: 0.0, noise_percent: 3.0, verdict }
+    }
+
+    #[test]
+    fn a_game_that_stops_sooner_is_not_faster() {
+        let report = |seconds: f64, fps: f64| {
+            let run = crate::bench::Run {
+                ending: Ending::Ok,
+                frame_ms: vec![1000.0 / fps; (seconds * fps) as usize],
+                load_seconds: None,
+                cpu_percent: None,
+                memory_peak_mb: 1.0,
+                memory_growth_mb_per_minute: None,
+                gpu_percent: None,
+                measured_seconds: seconds,
+            };
+            let summary = Summary { fps: Some(fps), ..Default::default() };
+            Report { runs: vec![run; 3], summary, frame_source: "test".into(), notes: vec![] }
+        };
+        let problem = |before: &Report, after: &Report| new_failure(Some(before), after);
+        assert!(problem(&report(20.0, 60.0), &report(0.1, 200.0)).unwrap().contains("ended by itself"));
+        assert!(problem(&report(20.0, 60.0), &report(10.0, 120.0)).is_none(), "the same frames in half the time");
+        assert!(problem(&report(20.0, 60.0), &report(19.9, 30.0)).is_none(), "slower is no failure");
     }
 
     #[test]

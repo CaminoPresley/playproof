@@ -52,12 +52,15 @@ pub struct Run {
     pub frame_ms: Vec<f64>,
     /// Seconds from start to the first frame.
     pub load_seconds: Option<f64>,
-    /// Share of one core: 250 means two and a half cores.
-    pub cpu_percent: f64,
+    /// Share of one core: 250 means two and a half cores. None when the run was too short to tell.
+    pub cpu_percent: Option<f64>,
     pub memory_peak_mb: f64,
     /// Steady growth after the warmup. A game that leaks keeps this high.
-    pub memory_growth_mb_per_minute: f64,
+    pub memory_growth_mb_per_minute: Option<f64>,
     pub gpu_percent: Option<f64>,
+    /// How long the game was measured after the warmup. Less than `duration` when it ended by itself.
+    #[serde(default)]
+    pub measured_seconds: f64,
 }
 
 /// The middle value over all runs.
@@ -69,9 +72,9 @@ pub struct Summary {
     pub frame_ms: Option<f64>,
     pub stutters_per_minute: Option<f64>,
     pub load_seconds: Option<f64>,
-    pub cpu_percent: f64,
+    pub cpu_percent: Option<f64>,
     pub memory_peak_mb: f64,
-    pub memory_growth_mb_per_minute: f64,
+    pub memory_growth_mb_per_minute: Option<f64>,
     pub gpu_percent: Option<f64>,
     /// Runs that crashed or froze.
     pub failures: usize,

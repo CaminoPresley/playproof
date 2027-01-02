@@ -2,6 +2,7 @@
 use crate::score::features::{self, File, Files};
 use crate::tools;
 use anyhow::{Context as _, Result, bail};
+use std::collections::HashSet;
 use std::io::Write;
 use std::path::{Path, PathBuf};
 use std::process::{Command, Stdio};
@@ -117,19 +118,54 @@ impl Git {
         Ok(commit)
     }
 
+    /// What is staged, as a tree. It can differ from the files.
+    pub fn staged(&self) -> Result<String> {
+        self.run(&["write-tree"]).context("some files have conflicts that are not resolved yet. Resolve them first")
+    }
+
+    /// Fails when going from the files `now` to `tree` would overwrite files that git ignores. No snapshot holds those.
+    pub fn nothing_in_the_way(&self, now: &str, tree: &str) -> Result<()> {
+        let changed = self.changed(now, tree)?;
+        // Without the case of letters: `player.cs` is `Player.cs` on Windows and macOS.
+        let leaves: HashSet<String> =
+            changed.iter().filter(|change| change.new.is_none()).map(|change| change.path.to_lowercase()).collect();
+        let stays = |path: &Path| {
+            let name = path.strip_prefix(&self.top).unwrap_or(path).to_string_lossy();
+            let name = if cfg!(windows) { name.replace('\\', "/") } else { name.into_owned() };
+            !leaves.contains(&name.to_lowercase())
+        };
+        let mut found = vec![];
+        for change in changed.iter().filter(|change| change.old.is_none()) {
+            let path = self.top.join(&change.path);
+            let parents = path.ancestors().skip(1).take_while(|parent| *parent != self.top);
+            found.extend(parents.filter(|parent| !parent.is_dir() && is_there(parent)).map(Path::to_owned));
+            if path.is_dir() && !path.is_symlink() {
+                let all = ignore::WalkBuilder::new(&path).standard_filters(false).build().flatten();
+                found.extend(all.map(|entry| entry.into_path()).filter(|path| !path.is_dir()));
+            } else if is_there(&path) {
+                found.push(path);
+            }
+        }
+        found.retain(|path| stays(path));
+        if found.is_empty() {
+            return Ok(());
+        }
+        let list = crate::score::names(found.iter().map(|path| path.display().to_string()));
+        bail!(
+            "git ignores these files, so they are not saved, and putting back a version of the game would overwrite \
+             them: {list}. Move them away first. Nothing was changed"
+        )
+    }
+
     /// Makes the files equal to `tree`. `now` is a fresh snapshot of them, already saved by the caller.
     /// git refuses, and changes nothing, when a file was edited after that snapshot.
     pub fn put(&self, now: &str, tree: &str) -> Result<()> {
+        self.nothing_in_the_way(now, tree)?;
+        // git changes its index by writing the lock file and renaming it. Taken first, so nobody else can do so meanwhile.
+        let lock = IndexLock::take(self.folder.join("index.lock"))?;
         let index = self.index();
         self.run_in(&["read-tree", "-m", "-u", now, tree], Some(&index)).context("cannot put the files back")?;
-        // Hand git's own index over the way git does it: write the lock file, then rename it.
-        let (own, lock) = (self.folder.join("index"), self.folder.join("index.lock"));
-        let mut file = std::fs::File::options().write(true).create_new(true).open(&lock).context(
-            "another git program is using this repository (index.lock exists). The files are restored, its index is not",
-        )?;
-        file.write_all(&std::fs::read(&index)?)?;
-        drop(file);
-        std::fs::rename(&lock, &own)?;
+        lock.hand_over(&std::fs::read(&index)?, &self.folder.join("index"))?;
         let after = self.snapshot()?;
         if after != tree {
             let left = names(&self.changed(tree, &after)?);
@@ -262,6 +298,46 @@ impl Git {
             Some(0) => Ok(Ok(tree)),
             Some(1) => Ok(Err(lines.filter(|line| !line.is_empty()).collect::<Vec<_>>().join(", "))),
             _ => bail!("git merge-tree failed (it needs git 2.40 or newer): {}", output.stderr.trim()),
+        }
+    }
+}
+
+/// Also true for a link that leads nowhere.
+fn is_there(path: &Path) -> bool {
+    path.symlink_metadata().is_ok()
+}
+
+struct IndexLock {
+    path: PathBuf,
+    file: Option<std::fs::File>,
+}
+
+impl IndexLock {
+    fn take(path: PathBuf) -> Result<Self> {
+        let file = std::fs::File::options().write(true).create_new(true).open(&path);
+        let file = file.with_context(|| {
+            format!("another git program is using this repository ({} exists). No file was changed", path.display())
+        })?;
+        Ok(Self { path, file: Some(file) })
+    }
+
+    fn hand_over(mut self, content: &[u8], index: &Path) -> Result<()> {
+        let mut file = self.file.take().context("the lock was handed over already")?;
+        let done = file.write_all(content).and_then(|()| {
+            drop(file);
+            std::fs::rename(&self.path, index)
+        });
+        if done.is_err() {
+            let _ = std::fs::remove_file(&self.path);
+        }
+        done.context("the files are restored, but git's index is not. Run `git reset` to repair it")
+    }
+}
+
+impl Drop for IndexLock {
+    fn drop(&mut self) {
+        if self.file.take().is_some() {
+            let _ = std::fs::remove_file(&self.path);
         }
     }
 }

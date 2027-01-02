@@ -98,10 +98,11 @@ fn measure(plan: &bench::Plan, _: &Context) -> anyhow::Result<Report> {
         ending,
         frame_ms: vec![1000.0 / fps],
         load_seconds: None,
-        cpu_percent: 10.0,
+        cpu_percent: Some(10.0),
         memory_peak_mb: 10.0,
-        memory_growth_mb_per_minute: 0.0,
+        memory_growth_mb_per_minute: Some(0.0),
         gpu_percent: None,
+        measured_seconds: 20.0,
     };
     let summary = Summary { fps: Some(fps), failures, ..Summary::default() };
     Ok(Report { runs: vec![run], summary, frame_source: "stand-in".into(), notes: vec![] })

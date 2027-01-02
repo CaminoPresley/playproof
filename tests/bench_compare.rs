@@ -42,9 +42,10 @@ fn benchmark(random: &mut Random, runs: usize, speed: f64, noise: f64) -> Report
             ending: Ending::Ok,
             frame_ms,
             load_seconds: Some(load),
-            cpu_percent: cpu,
+            cpu_percent: Some(cpu),
             memory_peak_mb: peak,
-            memory_growth_mb_per_minute: growth,
+            memory_growth_mb_per_minute: Some(growth),
+            measured_seconds: 20.0,
             gpu_percent: Some(gpu),
         });
     }

@@ -6,6 +6,7 @@ mod commands;
 pub mod features;
 pub mod findings;
 mod speed;
+pub(crate) use speed::new_failure;
 
 use crate::config::{self, Config};
 use crate::project::Project;
@@ -327,14 +328,19 @@ pub(crate) fn grade(
             let changes = (with.compare)(old, new);
             now.reasons.extend(changes.iter().filter_map(speed::sentence));
             faster = speed::ratio(&changes);
-            if old.runs.len() < 2 || new.runs.len() < 2 {
+            let (few, ways) = (old.runs.len().min(new.runs.len()) < 2, [&old.frame_source, &new.frame_source]);
+            let other = (ways[0] != ways[1]).then(|| format!("they came from {} before and {} now", ways[0], ways[1]));
+            if let Some(why) = other {
+                skip(&mut now, "frame times", &why);
+            }
+            if few {
                 skip(&mut now, "speed", "one run cannot tell a gain from noise: set runs to 3 or more in [bench]");
             }
         }
         (None, None) => {}
         _ => skip(&mut now, "speed", "only one of the two versions was measured"),
     }
-    let mut features = 1.0;
+    let (mut features, mut fewer) = (1.0, false);
     if !lost.is_empty() {
         now.metrics.insert("lost_features".into(), lost.len() as f64);
         features = 10.0 / (10.0 + lost.iter().map(|loss| loss.points).sum::<f64>());
@@ -343,6 +349,8 @@ pub(crate) fn grade(
             "{} feature(s) vanished without a replacement, which lowers the score: {list}. Bring them back, or keep their name if you replaced them.",
             lost.len()
         ));
+        // More than the lost points, so that fixing other things at the same time does not pay for it.
+        fewer = true;
         if faster > 1.0 {
             faster = 1.0;
             now.reasons.push("The speed gain does not count, because a game with less in it is always faster.".into());
@@ -355,8 +363,10 @@ pub(crate) fn grade(
         .map(|(name, points, weight)| smoothed(metric(before, name), *points).powf(weight / weights))
         .product();
     let quick = faster.powf(config.score.performance / weights);
+    // A game with less in it is never the better version.
+    let gain = if fewer { (clean * quick).min(1.0) } else { clean * quick };
     // Rounded, so that what computers do to the last digits never passes for a gain.
-    now.combined_score = (before.combined_score * clean * quick * features * 1e6).round() / 1e6;
+    now.combined_score = (before.combined_score * gain * features * 1e6).round() / 1e6;
     now.metrics.insert("valid".into(), 1.0);
     now.metrics.insert("combined_score".into(), now.combined_score);
     now.metrics.insert("speed".into(), before.metrics.get("speed").copied().unwrap_or(100.0) * faster);

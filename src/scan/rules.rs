@@ -160,14 +160,16 @@ impl Rules {
             }
             for &index in table.get(node.kind_id() as usize).into_iter().flatten() {
                 let rule = &self.list[index];
-                if seen.contains(&(index, line)) {
+                // One expression can match on several levels. They all start at the same place.
+                let place = (index, node.range().start);
+                if seen.contains(&place) {
                     continue;
                 }
                 let Some(found) = rule.config.matcher.match_node(node.clone()) else { continue };
                 if rule.extra.scope.is_some_and(|scope| !scope.holds(frames.pace(&node))) {
                     continue;
                 }
-                seen.insert((index, line));
+                seen.insert(place);
                 findings.push(Finding {
                     rule: rule.config.id.clone(),
                     category: rule.extra.category,

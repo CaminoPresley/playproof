@@ -97,10 +97,12 @@ pub fn scan(project: &Project, config: &Config, options: &Options) -> Result<Rep
 fn complete(report: &mut Report) {
     let mut texts: HashMap<String, String> = HashMap::new();
     for finding in &mut report.findings {
-        let inside = !finding.file.contains("..") && Path::new(&finding.file).is_relative();
-        if finding.snippet.is_empty() && finding.line > 0 && inside {
-            let path = report.project.root.join(&finding.file);
-            let text = texts.entry(finding.file.clone()).or_insert_with(|| read(&path).unwrap_or_default());
+        if finding.snippet.is_empty() && finding.line > 0 {
+            // An imported report can name any file, also one that is none of the game's business.
+            let path = report.project.inside(&finding.file);
+            let text = texts
+                .entry(finding.file.clone())
+                .or_insert_with(|| path.and_then(|path| read(&path).ok()).unwrap_or_default());
             finding.snippet = rules::line_of(text, finding.line - 1);
         }
     }
@@ -177,12 +179,14 @@ fn built_in(project: &Project, files: &crate::project::Files) -> Result<Report> 
     }
     for (count, kind, why) in [
         (files.tests, "test and editor", "players never run them"),
-        (files.generated, "generated or very large", "nobody edits them by hand"),
+        (files.generated, "generated", "nobody edits them by hand"),
     ] {
         if count > 0 {
             skipped.push(Skipped::new(format!("{count} {kind} {}", plural(count, "file")), why));
         }
     }
+    let big = files.big.iter().map(|path| Skipped::new(path, "over 1 MB, so it is data or generated code"));
+    skipped.extend(big);
     Ok(Report { project: project.clone(), findings, files: read_files, skipped })
 }
 

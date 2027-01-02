@@ -2,10 +2,12 @@
 use super::Report;
 use crate::project::Project;
 use crate::report::{Category, Finding, Severity};
+use crate::tools;
 use anyhow::{Context as _, Result};
 use regex::Regex;
 use serde_json::{Value, json};
 use std::collections::BTreeMap;
+use std::path::Path;
 use std::sync::LazyLock;
 
 /// Reads the findings in a SARIF file. `tool` is used when the file does not name its scanner.
@@ -104,13 +106,13 @@ pub fn guess(text: &str) -> Category {
 /// Turns `file:///C:/game/src/a.cs`, an absolute path or a relative one into a path from the project folder.
 fn path(uri: &str, project: &Project) -> String {
     let uri = decode(uri);
-    let plain = uri.strip_prefix("file://").unwrap_or(&uri).replace('\\', "/");
+    let plain = tools::slashes(Path::new(uri.strip_prefix("file://").unwrap_or(&uri)));
     // `/C:/game` is how a Windows path looks in a URI.
     let plain = match plain.as_bytes() {
         [b'/', drive, b':', ..] if drive.is_ascii_alphabetic() => &plain[1..],
         _ => &plain,
     };
-    let root = project.root.to_string_lossy().replace('\\', "/");
+    let root = tools::slashes(&project.root);
     let same = plain
         .get(..root.len())
         .is_some_and(|start| if cfg!(windows) { start.eq_ignore_ascii_case(&root) } else { start == root });

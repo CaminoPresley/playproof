@@ -144,7 +144,7 @@ pub fn read_folder(root: &Path) -> Result<Files> {
     let mut files = Files::new();
     for entry in ignore::WalkBuilder::new(root).require_git(false).build() {
         let entry = entry?;
-        let path = entry.path().strip_prefix(root)?.to_string_lossy().replace('\\', "/");
+        let path = crate::tools::slashes(entry.path().strip_prefix(root)?);
         let known = ASSETS.contains(&extension(&path).as_str()) || is_read(&path);
         if !known || !entry.file_type().is_some_and(|kind| kind.is_file()) {
             continue;

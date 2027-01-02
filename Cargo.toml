@@ -44,6 +44,8 @@ tree-sitter-gdscript = "6.1"
 tree-sitter-luau = "1.2"
 which = "8"
 zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+shlex = "2.0.1"
+winsplit = "0.1.0"
 
 [target.'cfg(unix)'.dependencies]
 libc = "0.2"

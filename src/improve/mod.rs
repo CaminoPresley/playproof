@@ -122,9 +122,11 @@ pub fn history(root: &Path) -> Result<Vec<Attempt>> {
 
 /// Ends the loop. Changes nothing among the files: kept changes are commits on the loop's branch.
 pub fn stop(root: &Path) -> Result<Status> {
-    let (git, mut state) = open(root)?;
+    let (git, _) = open(root)?;
     let folder = state::folder(&git.folder);
     let _lock = state::lock(&folder)?;
+    // Read again: another command may have changed it before we got the lock.
+    let mut state = open(root)?.1;
     ensure!(state.active, "the loop has already ended. `playproof improve start` begins a new one");
     check::put_swapped_back(&git, &mut state, &folder)?;
     state.active = false;
@@ -148,6 +150,7 @@ pub fn show(root: &Path, number: usize, restore: bool) -> Result<Shown> {
     if restore {
         let folder = state::folder(&git.folder);
         let _lock = state::lock(&folder)?;
+        state = open(root)?.1;
         ensure!(
             state.active,
             "the loop has ended. Get the files of this attempt with `git diff` or `git checkout` from {}",
@@ -165,6 +168,7 @@ pub fn show(root: &Path, number: usize, restore: bool) -> Result<Shown> {
             attempt.verdict != Verdict::Kept,
             "attempt {number} was kept, so it is already part of the best version"
         );
+        check::save_staged(&git, &state, &format!("before-restoring-{number}"), &[&now])?;
         match git.merge(&attempt.compared_with, &state.kept.commit, &attempt.commit)? {
             Ok(tree) => git.put(&now, &tree)?,
             Err(files) => bail!(

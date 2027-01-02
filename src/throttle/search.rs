@@ -112,7 +112,12 @@ pub fn squeeze(squeezed: Squeeze, limits: &Limits, target_fps: f64, measure: &mu
     if fps(&first).is_none() {
         report.notes.push("No frame times, so only crashes and freezes count, not the target FPS.".into());
     }
-    let mut problem = judge(&first, target_fps);
+    let frames = fps(&first).is_some();
+    let judge = |report: &Report| match judge(report, target_fps) {
+        None if frames && fps(report).is_none() => Some("no frames could be measured any more".to_string()),
+        problem => problem,
+    };
+    let mut problem = judge(&first);
     report.fails_at_start = problem.is_some();
     report.steps.push(Step { value: None, fps: fps(&first), problem: problem.clone() });
     if report.fails_at_start {
@@ -126,11 +131,11 @@ pub fn squeeze(squeezed: Squeeze, limits: &Limits, target_fps: f64, measure: &mu
         let tight = squeezed.set(limits, value);
         add_notes(&mut report.notes, &warnings(&tight));
         let mut result = measure(&tight)?;
-        problem = judge(&result, target_fps);
+        problem = judge(&result);
         // Low FPS can be another program's fault. A crash is real the first time.
         if problem.is_some() && result.runs.iter().all(|run| run.ending == Ending::Ok) {
             result = measure(&tight)?;
-            problem = judge(&result, target_fps);
+            problem = judge(&result);
         }
         add_notes(&mut report.notes, &result.notes);
         report.steps.push(Step { value: Some(value), fps: fps(&result), problem: problem.clone() });
@@ -338,9 +343,10 @@ mod tests {
             ending,
             frame_ms: vec![],
             load_seconds: None,
-            cpu_percent: 0.0,
+            cpu_percent: None,
             memory_peak_mb: 100.0,
-            memory_growth_mb_per_minute: 0.0,
+            memory_growth_mb_per_minute: None,
+            measured_seconds: 20.0,
             gpu_percent: None,
         };
         let summary = Summary { fps: Some(fps), memory_peak_mb: 100.0, ..Default::default() };

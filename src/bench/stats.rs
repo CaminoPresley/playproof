@@ -50,13 +50,13 @@ pub fn stutters_per_minute(run: &Run) -> Option<f64> {
 }
 
 /// MB per minute. The middle of the slopes between all pairs of samples, so one big load does not look like a leak.
-pub fn growth(samples: &[Sample]) -> f64 {
+pub fn growth(samples: &[Sample]) -> Option<f64> {
     // 200 samples say the same as thousands, without millions of pairs.
     let few: Vec<&Sample> = samples.iter().step_by(samples.len().div_ceil(200).max(1)).collect();
     let pairs = few.iter().enumerate().flat_map(|(n, a)| few[n + 1..].iter().map(move |b| (a, b)));
     let mut slopes: Vec<f64> =
         pairs.filter(|(a, b)| b.at > a.at).map(|(a, b)| (b.memory_mb - a.memory_mb) / (b.at - a.at) * 60.0).collect();
-    median(&mut slopes).unwrap_or_default()
+    median(&mut slopes)
 }
 
 pub fn summarize(runs: &[Run]) -> Summary {
@@ -67,9 +67,9 @@ pub fn summarize(runs: &[Run]) -> Summary {
         frame_ms: middle(|run| Some(1000.0 / fps(run)?)),
         stutters_per_minute: middle(stutters_per_minute),
         load_seconds: middle(|run| run.load_seconds),
-        cpu_percent: middle(|run| Some(run.cpu_percent)).unwrap_or_default(),
+        cpu_percent: middle(|run| run.cpu_percent),
         memory_peak_mb: middle(|run| Some(run.memory_peak_mb)).unwrap_or_default(),
-        memory_growth_mb_per_minute: middle(|run| Some(run.memory_growth_mb_per_minute)).unwrap_or_default(),
+        memory_growth_mb_per_minute: middle(|run| run.memory_growth_mb_per_minute),
         gpu_percent: middle(|run| run.gpu_percent),
         failures: runs.iter().filter(|run| failed(run)).count(),
     }
@@ -77,8 +77,8 @@ pub fn summarize(runs: &[Run]) -> Summary {
 
 /// One number per run. Runs that ended badly say nothing about speed, so they count only when there are no others.
 fn values(runs: &[Run], value: fn(&Run) -> Option<f64>) -> Vec<f64> {
-    let good: Vec<f64> = runs.iter().filter(|run| run.ending == Ending::Ok).filter_map(value).collect();
-    if good.is_empty() { runs.iter().filter_map(value).collect() } else { good }
+    let any = runs.iter().any(|run| run.ending == Ending::Ok);
+    runs.iter().filter(|run| !any || run.ending == Ending::Ok).filter_map(value).collect()
 }
 
 pub fn failed(run: &Run) -> bool {
@@ -108,6 +108,7 @@ struct Metric {
     name: &'static str,
     value: fn(&Run) -> Option<f64>,
     higher_is_better: bool,
+    from_frames: bool,
     /// Differences below this share never count: the computer itself drifts that much between two benchmarks.
     floor_percent: f64,
     /// Percentages are of this value at least, because 2 stutters after 1 are not "100% worse". 0 for FPS, which is
@@ -116,12 +117,20 @@ struct Metric {
 }
 
 const METRICS: [Metric; 8] = [
-    Metric { name: "fps", value: fps, higher_is_better: true, floor_percent: 2.0, scale: 0.0 },
-    Metric { name: "low_1_percent_fps", value: low_1_percent, higher_is_better: true, floor_percent: 5.0, scale: 0.0 },
+    Metric { name: "fps", value: fps, higher_is_better: true, from_frames: true, floor_percent: 2.0, scale: 0.0 },
+    Metric {
+        name: "low_1_percent_fps",
+        value: low_1_percent,
+        higher_is_better: true,
+        from_frames: true,
+        floor_percent: 5.0,
+        scale: 0.0,
+    },
     Metric {
         name: "stutters_per_minute",
         value: stutters_per_minute,
         higher_is_better: false,
+        from_frames: true,
         floor_percent: 20.0,
         scale: 10.0,
     },
@@ -129,13 +138,15 @@ const METRICS: [Metric; 8] = [
         name: "load_seconds",
         value: |run| run.load_seconds,
         higher_is_better: false,
+        from_frames: true,
         floor_percent: 5.0,
         scale: 1.0,
     },
     Metric {
         name: "cpu_percent",
-        value: |run| Some(run.cpu_percent),
+        value: |run| run.cpu_percent,
         higher_is_better: false,
+        from_frames: false,
         floor_percent: 5.0,
         scale: 10.0,
     },
@@ -143,13 +154,15 @@ const METRICS: [Metric; 8] = [
         name: "memory_peak_mb",
         value: |run| Some(run.memory_peak_mb),
         higher_is_better: false,
+        from_frames: false,
         floor_percent: 3.0,
         scale: 50.0,
     },
     Metric {
         name: "memory_growth_mb_per_minute",
-        value: |run| Some(run.memory_growth_mb_per_minute),
+        value: |run| run.memory_growth_mb_per_minute,
         higher_is_better: false,
+        from_frames: false,
         floor_percent: 20.0,
         scale: 20.0,
     },
@@ -157,6 +170,7 @@ const METRICS: [Metric; 8] = [
         name: "gpu_percent",
         value: |run| run.gpu_percent,
         higher_is_better: false,
+        from_frames: false,
         floor_percent: 10.0,
         scale: 20.0,
     },
@@ -168,7 +182,9 @@ pub fn compare(before: &Report, after: &Report) -> Vec<Change> {
     // Runs are minutes apart, and two reports may be days apart. What others take from the game changes in between,
     // and the variation between neighbouring runs does not show that.
     let others = others(before).max(others(after));
-    let changes = METRICS.iter().filter_map(|metric| {
+    // Two ways to count frames do not give the same numbers, and a game must not gain by changing the way.
+    let same_way = before.frame_source == after.frame_source;
+    let changes = METRICS.iter().filter(|metric| same_way || !metric.from_frames).filter_map(|metric| {
         let old = values(&before.runs, metric.value);
         let new = values(&after.runs, metric.value);
         let drift = if metric.name.starts_with("memory") { 0.0 } else { others };
@@ -289,10 +305,11 @@ mod tests {
             ending: Ending::Ok,
             frame_ms,
             load_seconds: None,
-            cpu_percent: 50.0,
+            cpu_percent: Some(50.0),
             memory_peak_mb: 200.0,
-            memory_growth_mb_per_minute: 0.0,
+            memory_growth_mb_per_minute: Some(0.0),
             gpu_percent: None,
+            measured_seconds: 20.0,
         }
     }
 
@@ -328,9 +345,9 @@ mod tests {
             at.map(|at| Sample { at, cpu: 0.0, memory_mb: memory(at), gpu_percent: None, computer_percent: 0.0 })
                 .collect()
         };
-        assert!((growth(&samples(|at| 300.0 + at * 2.0)) - 120.0).abs() < 1e-6);
-        assert_eq!(growth(&samples(|at| if at < 4.0 { 300.0 } else { 800.0 })), 0.0);
-        assert_eq!(growth(&[]), 0.0);
+        assert!((growth(&samples(|at| 300.0 + at * 2.0)).unwrap() - 120.0).abs() < 1e-6);
+        assert_eq!(growth(&samples(|at| if at < 4.0 { 300.0 } else { 800.0 })), Some(0.0));
+        assert_eq!(growth(&[]), None);
     }
 
     #[test]
@@ -340,7 +357,8 @@ mod tests {
         let summary = summarize(&[run(vec![10.0; 200]), crashed.clone(), run(vec![10.0; 200])]);
         assert!((summary.fps.unwrap() - 100.0).abs() < 1e-9);
         assert_eq!(summary.failures, 1);
-        assert!(summarize(&[crashed]).fps.is_some());
+        assert!(summarize(std::slice::from_ref(&crashed)).fps.is_some());
+        assert!(summarize(&[run(vec![]), crashed]).fps.is_none(), "the good run has no frames");
     }
 
     #[test]
@@ -355,6 +373,15 @@ mod tests {
         assert_eq!(fps(&fast, &slow), Verdict::Worse);
         assert_eq!(fps(&slow[..4], &fast[..4]), Verdict::Same, "too few runs for that");
         assert_eq!(fps(&slow, &[1.8, 1.9, 1.7, 4.9, 1.8]), Verdict::Same, "one run is no faster");
+    }
+
+    #[test]
+    fn frames_counted_in_two_ways_are_not_compared() {
+        let mut other = report(&[Ending::Ok; 3]);
+        other.frame_source = "frame-log".into();
+        let changes = compare(&report(&[Ending::Ok; 3]), &other);
+        assert!(changes.iter().all(|change| change.metric != "fps" && change.metric != "stutters_per_minute"));
+        assert!(changes.iter().any(|change| change.metric == "memory_peak_mb"));
     }
 
     #[test]

@@ -1,9 +1,11 @@
 //! CPU, memory and GPU use of a game and every program it started.
 use nvml_wrapper::{Nvml, enum_wrappers::device::Clock};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::sync::{Arc, Mutex};
 use sysinfo::{Pid, ProcessRefreshKind, ProcessStatus, ProcessesToUpdate, System};
 
+/// The variable that names the run a program belongs to. Everything the game starts inherits it.
+pub const MARK: &str = "PLAYPROOF_RUN";
 const MB: f64 = 1024.0 * 1024.0;
 
 #[derive(Clone, Copy, Debug)]
@@ -31,16 +33,28 @@ struct Member {
 pub struct Family {
     system: System,
     members: BTreeMap<u32, Member>,
-    /// When the first one started, and its process group where the system has those.
-    first: (u64, Option<i32>),
+    /// When the first one started.
+    first: u64,
+    /// What `MARK` is in this run.
+    #[cfg_attr(windows, expect(dead_code))]
+    mark: String,
+    /// New programs that are not ours, so each is looked at once.
+    #[cfg_attr(windows, expect(dead_code))]
+    strangers: HashSet<(u32, u64)>,
     /// The living ones, for the input replay thread.
     pub alive: Arc<Mutex<Vec<u32>>>,
 }
 
 impl Family {
-    pub fn new(pid: u32) -> anyhow::Result<Self> {
-        let first = (0, group(pid));
-        let mut family = Self { system: System::new()?, members: BTreeMap::new(), first, alive: Arc::default() };
+    pub fn new(pid: u32, mark: &str) -> anyhow::Result<Self> {
+        let mut family = Self {
+            system: System::new()?,
+            members: BTreeMap::new(),
+            first: 0,
+            mark: mark.into(),
+            strangers: HashSet::new(),
+            alive: Arc::default(),
+        };
         family.system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
             true,
@@ -49,7 +63,7 @@ impl Family {
         // A game that is gone already has no start time, and no children we could still find.
         let born = family.system.process(Pid::from_u32(pid)).map(|process| process.start_time());
         let gone = born.is_none().then_some(0);
-        family.first.0 = born.unwrap_or(u64::MAX);
+        family.first = born.unwrap_or(u64::MAX);
         family.members.insert(pid, Member { born: born.unwrap_or_default(), cpu_ms: 0, memory: 0, gone });
         *family.alive.lock().unwrap() = vec![pid];
         Ok(family)
@@ -63,7 +77,10 @@ impl Family {
         let mut joined = vec![];
         // Again until nobody new turns up, because a new member may have children already.
         loop {
-            let new: Vec<(u32, u64)> = self.system.processes().values().filter_map(|p| self.child(p)).collect();
+            let mut new: Vec<(u32, u64)> = self.system.processes().values().filter_map(|p| self.child(p)).collect();
+            if new.is_empty() {
+                new = self.adopt();
+            }
             if new.is_empty() {
                 break;
             }
@@ -96,28 +113,40 @@ impl Family {
     /// The process, if one of ours started it and it is not known yet.
     fn child(&self, process: &sysinfo::Process) -> Option<(u32, u64)> {
         let (pid, born) = (process.pid().as_u32(), process.start_time());
-        let parent = process.parent()?.as_u32();
-        let ours = match self.members.get(&parent) {
-            Some(parent) => born >= parent.born && parent.gone.is_none_or(|gone| born <= gone),
-            None => born >= self.first.0 && self.is_orphan(pid, parent),
-        };
+        let parent = self.members.get(&process.parent()?.as_u32())?;
+        let ours = born >= parent.born && parent.gone.is_none_or(|gone| born <= gone);
         let known = self.members.get(&pid).is_some_and(|member| member.born == born);
         (!known && ours && process.thread_kind().is_none()).then_some((pid, born))
     }
 
-    /// On macOS and Linux a game whose launcher has left gets a new parent. It is still in the launcher's process
-    /// group, which playproof may share with the programs next to it in a pipe: those have our own parent.
+    /// On macOS and Linux a game whose launcher has left gets a new parent. Its variables still name this run.
     #[cfg(unix)]
-    fn is_orphan(&self, pid: u32, parent: u32) -> bool {
-        self.first.1.is_some()
-            && group(pid) == self.first.1
-            && group(parent) != self.first.1
-            && parent != std::os::unix::process::parent_id()
+    fn adopt(&mut self) -> Vec<(u32, u64)> {
+        let new = self.system.processes().values().filter(|process| {
+            let about = (process.pid().as_u32(), process.start_time());
+            let member = self.members.contains_key(&about.0);
+            !member && about.1 >= self.first && process.thread_kind().is_none() && !self.strangers.contains(&about)
+        });
+        let new: Vec<Pid> = new.map(|process| process.pid()).collect();
+        let kind = ProcessRefreshKind::nothing().with_environ(sysinfo::UpdateKind::Always).without_tasks();
+        self.system.refresh_processes_specifics(ProcessesToUpdate::Some(&new), true, kind);
+        let mark = std::ffi::OsString::from(format!("{MARK}={}", self.mark));
+        let mut ours = vec![];
+        for process in new.iter().filter_map(|pid| self.system.process(*pid)) {
+            let about = (process.pid().as_u32(), process.start_time());
+            if process.environ().contains(&mark) {
+                ours.push(about);
+            } else {
+                self.strangers.insert(about);
+            }
+        }
+        ours
     }
 
+    /// Windows keeps the number of a parent that has left.
     #[cfg(not(unix))]
-    fn is_orphan(&self, _pid: u32, _parent: u32) -> bool {
-        false
+    fn adopt(&mut self) -> Vec<(u32, u64)> {
+        vec![]
     }
 
     pub fn is_alive(&self) -> bool {
@@ -146,17 +175,6 @@ impl Family {
             }
         }
     }
-}
-
-#[cfg(unix)]
-fn group(pid: u32) -> Option<i32> {
-    // SAFETY: a plain question to the system.
-    Some(unsafe { libc::getpgid(pid as i32) }).filter(|&group| group > 0)
-}
-
-#[cfg(not(unix))]
-fn group(_pid: u32) -> Option<i32> {
-    None
 }
 
 fn now() -> u64 {

@@ -8,6 +8,9 @@ use std::time::Instant;
 /// The environment variable that tells a game where to write its frame times.
 pub const LOG_VARIABLE: &str = "PLAYPROOF_FRAMES";
 
+/// The name of the source that only repeats what the game says.
+pub const OWN_LOG: &str = "frame-log";
+
 #[derive(Clone, Copy, Debug, PartialEq)]
 pub struct Frame {
     /// Seconds since the game started.
@@ -41,7 +44,7 @@ pub trait FrameSource: Send {
     fn finish(self: Box<Self>) -> Result<Vec<Frame>>;
 }
 
-/// The sources that can work here, best first, and why the others cannot.
+/// The sources that can work here, the game's own log first, and why the others cannot.
 pub fn sources(folder: &Path) -> (Vec<Box<dyn FrameSource>>, Vec<String>) {
     let mut sources: Vec<Box<dyn FrameSource>> = vec![Box::new(FrameLog::new(folder.join("frames.txt")))];
     let mut problems = vec![];
@@ -174,7 +177,7 @@ impl FrameLog {
 
 impl FrameSource for FrameLog {
     fn name(&self) -> &'static str {
-        "frame-log"
+        OWN_LOG
     }
 
     fn prepare(&mut self, game: &mut Command) -> Result<()> {

@@ -141,13 +141,16 @@ impl Facts {
                 ..Entry::default()
             }];
         };
-        let mut entries = self.read_group(&inner, schedule);
+        let parts: Vec<Node> = match inner.kind().as_ref() {
+            "tuple_expression" => inner.named_children().collect(),
+            _ => vec![inner.clone()],
+        };
+        let steps: Vec<Vec<Entry>> = parts.iter().map(|part| self.read_group(part, schedule)).collect();
         let argument = node.field("arguments").and_then(|list| list.named_children().next());
         let argument = argument.map(|node| node.text().into_owned()).unwrap_or_default();
+        let mut entries = steps.concat();
         match method.text().as_ref() {
             "chain" | "chain_ignore_deferred" if inner.kind() == "tuple_expression" => {
-                let steps: Vec<Vec<Entry>> =
-                    inner.named_children().map(|child| self.read_group(&child, schedule)).collect();
                 for (index, step) in steps.iter().enumerate() {
                     for (first, then) in
                         step.iter().flat_map(|first| steps[index + 1..].iter().flatten().map(move |then| (first, then)))

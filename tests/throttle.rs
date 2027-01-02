@@ -265,9 +265,10 @@ fn report(ending: Ending, fps: Option<f64>) -> Report {
         ending,
         frame_ms: vec![],
         load_seconds: None,
-        cpu_percent: 0.0,
+        cpu_percent: None,
         memory_peak_mb: 0.0,
-        memory_growth_mb_per_minute: 0.0,
+        memory_growth_mb_per_minute: None,
+        measured_seconds: 20.0,
         gpu_percent: None,
     };
     let summary = Summary { fps, memory_peak_mb: 100.0, ..Default::default() };
@@ -305,6 +306,7 @@ fn shake_finds_a_race_that_needs_a_slow_cpu() {
         }
         let no_lag = |limits: &Limits| {
             anyhow::ensure!(limits.network.is_none(), "not in this test");
+            anyhow::ensure!(limits.cores.is_none() || !cfg!(target_os = "macos"), "macOS has no such limit");
             Ok(())
         };
         let job = format!("race {rounds}");

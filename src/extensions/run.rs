@@ -105,7 +105,7 @@ pub fn ask(extension: &Extension, action: Action, project: &Project, args: &[Str
 fn accept(value: Value, root: &Path) -> Result<Finding> {
     let mut finding: Finding = serde_json::from_value(value)?;
     let path = PathBuf::from(&finding.file);
-    let path = path.strip_prefix(root).unwrap_or(&path).to_string_lossy().replace('\\', "/");
+    let path = tools::slashes(path.strip_prefix(root).unwrap_or(&path));
     let inside = Path::new(&path).components().all(|part| matches!(part, Component::Normal(_) | Component::CurDir));
     ensure!(!path.is_empty() && inside, "{:?} is not a file in the project", finding.file);
     finding.file = path.trim_start_matches("./").into();

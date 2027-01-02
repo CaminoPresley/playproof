@@ -76,9 +76,8 @@ pub fn recover(
     let mut attempt = |tool: &str, what: String, work: &mut dyn FnMut(&Path) -> Result<()>| {
         let result = tools::find(tool)
             .with_context(|| {
-                format!(
-                    "{tool} is not installed. Install it with: playproof doctor --install {tool}, or put it on PATH"
-                )
+                let how = tools::Tool::named(tool).map_or_else(String::new, |tool| tool.how_to_install());
+                format!("{tool} is not installed. Install it with: {how}")
             })
             .and_then(|program| {
                 ctx.note(format!("{tool}: recovering {what}"));
@@ -157,9 +156,13 @@ fn joined(option: &str, path: &Path) -> std::ffi::OsString {
     text
 }
 
-fn unpack(result: Result<usize>, from: &Path, skipped: &mut Vec<Skipped>) {
-    if let Err(error) = result {
-        skipped.push(Skipped { what: name(from), why: format!("{error:#}") });
+fn unpack(result: Result<Vec<String>>, from: &Path, skipped: &mut Vec<Skipped>) {
+    match result {
+        Ok(left_out) => skipped.extend(left_out.into_iter().map(|what| Skipped {
+            what,
+            why: "it is damaged, or bigger than 32 MB, which is data and not code somebody wrote".into(),
+        })),
+        Err(error) => skipped.push(Skipped { what: name(from), why: format!("{error:#}") }),
     }
 }
 
@@ -207,7 +210,7 @@ fn tidy(folder: &Path, skipped: &mut Vec<Skipped>) -> usize {
         if read_part(path, 0, 1).is_some_and(|start| start == [0x1b]) && std::fs::remove_file(path).is_ok() {
             bytecode += 1;
         // Cpp2IL writes one such file for every library, with nothing in it.
-        } else if base(&path.to_string_lossy().replace('\\', "/")) != "_Module_.cs" {
+        } else if base(&tools::slashes(path)) != "_Module_.cs" {
             files += 1;
         }
     }

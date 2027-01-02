@@ -11,6 +11,7 @@ use anyhow::{Context as _, Result, bail};
 use regex::Regex;
 use serde_json::Value;
 use std::collections::HashSet;
+use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
 use std::time::Duration;
@@ -238,12 +239,9 @@ fn no_build_list(project: &Project) -> Option<&'static str> {
 fn clang_tidy(job: &Job) -> Result<Vec<Finding>> {
     let list = BUILD_LISTS.iter().map(|name| job.project.root.join(name)).find(|path| path.exists());
     let list = list.context("compile_commands.json is gone")?;
-    let text = std::fs::read_to_string(&list)?;
-    // Compiler plugins are code, and would run.
-    if ["plugin", "-load", "\"@", " @"].iter().any(|flag| text.contains(flag)) {
-        bail!("compile_commands.json names a compiler plugin or an argument file, which could run code");
-    }
-    let known: Vec<Value> = serde_json::from_str(&text).context("compile_commands.json is not valid")?;
+    let known: Vec<Value> =
+        serde_json::from_str(&std::fs::read_to_string(&list)?).context("compile_commands.json is not valid")?;
+    let known: Vec<Value> = known.iter().filter_map(harmless).collect();
     let known: HashSet<String> = known
         .iter()
         .filter_map(|entry| {
@@ -253,8 +251,10 @@ fn clang_tidy(job: &Job) -> Result<Vec<Finding>> {
         .collect();
     let files: Vec<_> = job.files.iter().copied().filter(|file| known.contains(*file)).collect();
     if files.is_empty() {
-        bail!("compile_commands.json names none of the game's files");
+        bail!("compile_commands.json names none of the game's files in a way playproof can read");
     }
+    let folder = tempfile::tempdir()?;
+    std::fs::write(folder.path().join("compile_commands.json"), serde_json::to_vec(&known)?)?;
     let job = Job { project: job.project, program: job.program.clone(), files, langs: job.langs.clone() };
     let checks = "-*,bugprone-*,concurrency-*,performance-*,clang-analyzer-*,-bugprone-easily-swappable-parameters,\
         -bugprone-narrowing-conversions,-bugprone-implicit-widening-of-multiplication-result,-bugprone-exception-escape,\
@@ -262,7 +262,7 @@ fn clang_tidy(job: &Job) -> Result<Vec<Finding>> {
     let prepare = |command: &mut Command| {
         // `--config` also keeps clang-tidy from reading the game's .clang-tidy.
         command.arg("--quiet").arg("--config={}").arg(format!("--checks={checks}"));
-        command.arg("-p").arg(list.parent().unwrap_or(&job.project.root));
+        command.arg("-p").arg(folder.path());
     };
     let mut findings = vec![];
     for output in job.on_files(&job.project.root, prepare, &[0, 1])? {
@@ -276,6 +276,50 @@ fn clang_tidy(job: &Job) -> Result<Vec<Finding>> {
         }
     }
     Ok(findings)
+}
+
+/// An entry of compile_commands.json with only the options that say how to read the code. Others can load a compiler
+/// plugin, which is a program, and scanning must not run the game's programs.
+fn harmless(entry: &Value) -> Option<Value> {
+    let words: Vec<String> = match (&entry["arguments"], entry["command"].as_str()) {
+        (Value::Array(words), _) => words.iter().filter_map(|word| Some(word.as_str()?.to_owned())).collect(),
+        (_, Some(line)) if cfg!(windows) => winsplit::split(line),
+        (_, Some(line)) => shlex::split(line)?,
+        _ => return None,
+    };
+    let (compiler, words) = words.split_first()?;
+    let compiler = Path::new(compiler).file_name()?.to_str()?;
+    let file = entry["file"].as_str().filter(|file| !file.starts_with(['-', '@']))?;
+    let microsoft = compiler.to_lowercase().starts_with("cl") && !compiler.to_lowercase().starts_with("clang")
+        || compiler.to_lowercase().starts_with("clang-cl");
+    // These stand alone, or right before their value.
+    let pairs = ["-I", "-D", "-U", "-isystem", "-iquote", "-idirafter", "-include", "-x", "-isysroot", "-target"];
+    let starts =
+        ["-std=", "--std=", "--target=", "--sysroot=", "-stdlib=", "-march=", "-msse", "-mavx", "-m32", "-m64"];
+    let flags =
+        ["-fno-exceptions", "-fno-rtti", "-fms-extensions", "-fshort-wchar", "-fsigned-char", "-funsigned-char"];
+    let (cl_pairs, cl_starts) =
+        (["/I", "/D", "/U", "/FI", "/external:I"], ["/std:", "/Zc:", "/EH", "/GR", "/permissive"]);
+    let (mut kept, mut words) = (vec![compiler.to_string()], words.iter());
+    while let Some(word) = words.next() {
+        // An argument file holds the options that matter, and may hold others.
+        if word.starts_with('@') {
+            return None;
+        }
+        // Microsoft's compiler takes both signs.
+        let slashed = word.strip_prefix('-').filter(|_| microsoft).map(|rest| format!("/{rest}"));
+        let slashed = slashed.as_deref().unwrap_or(word);
+        if pairs.contains(&word.as_str()) || microsoft && cl_pairs.contains(&slashed) {
+            kept.extend([word.clone(), words.next()?.clone()]);
+        } else if pairs.iter().chain(&starts).any(|start| word.starts_with(start))
+            || flags.contains(&word.as_str())
+            || microsoft && cl_pairs.iter().chain(&cl_starts).any(|start| slashed.starts_with(start))
+        {
+            kept.push(word.clone());
+        }
+    }
+    kept.extend(["-c".into(), file.into()]);
+    Some(serde_json::json!({ "directory": entry["directory"], "file": file, "arguments": kept }))
 }
 
 fn cppcheck(job: &Job) -> Result<Vec<Finding>> {
@@ -378,9 +422,14 @@ fn luau(job: &Job) -> Result<Vec<Finding>> {
         r"^(TypeError|SyntaxError|\w*Unused|Deprecated\w*|Unknown\w*|LocalShadow|GlobalUsedAsLocal|SameLineStatement|MultiLineStatement|CommentDirective|\w*Native\w*)$",
     )?;
     let folder = tempfile::tempdir()?;
-    let configs = ignore::WalkBuilder::new(&job.project.root).hidden(false).build().flatten();
-    if configs.into_iter().any(|entry| entry.file_name() == ".config.luau") {
-        bail!("the game has a .config.luau, which is code that would run");
+    // It looks for settings beside each file and in every folder above.
+    let config = |name: &OsStr| name.eq_ignore_ascii_case(".config.luau");
+    let mut found = job.project.root.ancestors().any(|folder| folder.join(".config.luau").exists());
+    for entry in ignore::WalkBuilder::new(&job.project.root).standard_filters(false).build() {
+        found |= config(entry.context("cannot look for .config.luau everywhere")?.file_name());
+    }
+    if found {
+        bail!("there is a .config.luau, which is code that would run");
     }
     let outputs = job.on_files(folder.path(), |_| {}, &[0, 1])?;
     let mut findings = vec![];

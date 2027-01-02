@@ -41,14 +41,14 @@ fn a_healthy_game_is_measured() {
     let load = sum.load_seconds.unwrap();
     assert!((0.6..1.5).contains(&load), "{load}");
     assert!(sum.memory_peak_mb > 0.5, "{}", sum.memory_peak_mb);
-    assert!(sum.cpu_percent < 60.0, "{}", sum.cpu_percent);
+    assert!(sum.cpu_percent.unwrap() < 60.0, "{report:?}");
     assert_eq!(sum.failures, 0);
 }
 
 #[test]
 fn cpu_use_is_a_share_of_one_core() {
     let report = bench("--fps 50 --busy", 0.5, 2.0, 1);
-    let cpu = report.summary.cpu_percent;
+    let cpu = report.summary.cpu_percent.unwrap();
     assert!((50.0..115.0).contains(&cpu), "{cpu}");
 }
 
@@ -64,7 +64,7 @@ fn stutters_are_counted() {
 #[test]
 fn a_leak_shows_as_growth() {
     let report = bench("--fps 50 --leak 20", 1.0, 3.0, 1);
-    let growth = report.summary.memory_growth_mb_per_minute;
+    let growth = report.summary.memory_growth_mb_per_minute.unwrap();
     assert!((800.0..1400.0).contains(&growth), "20 MB a second is 1200 a minute, not {growth}");
 }
 
@@ -98,7 +98,7 @@ fn a_game_that_ends_by_itself_did_not_crash() {
 fn a_launcher_that_leaves_is_followed_and_its_game_stopped() {
     let report = bench("--launcher --fps 50 --leak 10 --mark-launcher", 1.0, 1.5, 1);
     assert_eq!(report.runs[0].ending, Ending::Ok, "{:?}", report.notes);
-    assert!(report.summary.memory_growth_mb_per_minute > 200.0, "{report:?}");
+    assert!(report.summary.memory_growth_mb_per_minute.unwrap() > 200.0, "{report:?}");
     assert_eq!(left_over("--mark-launcher"), 0);
 }
 
@@ -174,7 +174,7 @@ fn a_project_is_built_before_it_runs() {
 
 #[test]
 fn one_run_proves_nothing() {
-    let (slow, fast) = (bench("--fps 20", 0.2, 1.0, 1), bench("--fps 100", 0.2, 1.0, 1));
+    let (slow, fast) = (bench("--fps 20", 2.0, 1.0, 1), bench("--fps 100", 2.0, 1.0, 1));
     let changes = compare(&slow, &fast);
     assert!(changes.iter().all(|change| change.verdict == Verdict::Same), "{changes:?}");
     let fps = changes.iter().find(|change| change.metric == "fps").unwrap();

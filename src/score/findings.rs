@@ -47,7 +47,7 @@ fn silenced_files(root: &Path) -> Vec<(String, String, usize)> {
         .filter_map(|entry| {
             let text = String::from_utf8_lossy(&std::fs::read(entry.path()).ok()?).into_owned();
             let count = LOOK_AWAY.find_iter(&text).count();
-            let path = entry.path().strip_prefix(root).ok()?.to_string_lossy().replace('\\', "/");
+            let path = crate::tools::slashes(entry.path().strip_prefix(root).ok()?);
             (count > 0).then_some((path, text, count))
         })
         .collect()

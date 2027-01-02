@@ -7,6 +7,7 @@ use crate::Context;
 use crate::config::{self, Config};
 use crate::project::Project;
 use crate::score::{self, Evaluation, Instruments, features};
+use crate::tools;
 use anyhow::{Context as _, Result, bail, ensure};
 use std::path::Path;
 
@@ -35,7 +36,7 @@ pub fn start(root: &Path, with: &Instruments, ctx: &Context) -> Result<Status> {
         names(&changed)
     );
     let game = game_folder(&git, &project.root)?;
-    let settings = Path::new(&game).join(config::FILE).to_string_lossy().replace('\\', "/");
+    let settings = tools::slashes(&Path::new(&game).join(config::FILE));
     ensure!(
         !project.root.join(config::FILE).exists() || git.test(&["ls-files", "--error-unmatch", "--", &settings])?,
         "git ignores {settings}. Commit it, so an attempt cannot change how it is judged"
@@ -110,7 +111,7 @@ fn game_folder(git: &Git, root: &Path) -> Result<String> {
     let real = |path: &Path| path.canonicalize().with_context(|| format!("cannot open {}", path.display()));
     let (root, top) = (real(root)?, real(&git.top)?);
     let inside = root.strip_prefix(&top).context("the game is not inside its git repository")?;
-    Ok(inside.to_string_lossy().replace('\\', "/"))
+    Ok(tools::slashes(inside))
 }
 
 /// The branch must be the loop's, and hold the best version or something made on top of it.
@@ -177,6 +178,7 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
     ensure!(nested.is_empty(), "submodules have changes, which playproof cannot undo: {}", nested.join(", "));
 
     let kept_tree = git.tree(&state.kept.commit)?;
+    let head = git.head()?;
     let tree = git.snapshot()?;
     let changed = git.changed(&kept_tree, &tree)?;
     ensure!(!changed.is_empty(), "nothing changed since the best version, so there is nothing to judge");
@@ -184,10 +186,13 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
         bail!("{} is another git repository, which playproof cannot undo. Your files were not touched", change.path);
     }
 
+    git.nothing_in_the_way(&tree, &kept_tree)?;
+
     // Saved before anything else happens. From here on nothing can be lost.
     let number = state.next;
     let reference = format!("refs/playproof/attempts/{}/{number}", state.id);
-    let commit = git.save(&tree, &git.head()?, message, &reference)?;
+    let commit = git.save(&tree, &head, message, &reference)?;
+    save_staged(&git, &state, &number.to_string(), &[&tree, &kept_tree, &git.tree(&head)?])?;
     state.next += 1;
     let mut attempt = Attempt {
         number,
@@ -206,7 +211,20 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
     state.save(&folder)?;
 
     let job = Job { git: &git, folder: &folder, with, ctx };
-    let judged = job.judge(&mut state, &mut attempt, &changed, &tree);
+    let judged = job.judge(&mut state, &mut attempt, &changed, &tree).and_then(|judged| {
+        // What was built and measured must be what gets kept.
+        let edited: Vec<Changed> =
+            git.changed(&tree, &git.snapshot()?)?.into_iter().filter(|change| change.old.is_some()).collect();
+        ensure!(
+            edited.is_empty(),
+            "these files changed while the check ran, so what was measured is not what you wrote: {}. If the build \
+             changes them, run that step yourself first",
+            names(&edited)
+        );
+        let same = git.branch()?.as_deref() == Some(&state.branch) && git.head()? == head;
+        ensure!(same, "another branch or commit was checked out while the check ran");
+        Ok(judged)
+    });
     let (evaluation, database) = match judged {
         Ok(judged) => judged,
         Err(error) => {
@@ -240,9 +258,20 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
     if old_database != state.database {
         let _ = std::fs::remove_dir_all(folder.join(old_database));
     }
-    git.run(&["update-ref", &format!("refs/heads/{}", state.branch), &state.kept.commit])?;
+    // Only when the branch is still where it was.
+    git.run(&["update-ref", &format!("refs/heads/{}", state.branch), &state.kept.commit, &head])?;
     git.put(&now, if keep { &tree } else { &kept_tree })?;
     Ok(attempt)
+}
+
+/// Saves what was staged when no other saved version holds it, because putting files back also replaces git's index.
+pub fn save_staged(git: &Git, state: &State, name: &str, saved: &[&str]) -> Result<()> {
+    let staged = git.staged()?;
+    if !saved.contains(&staged.as_str()) {
+        let reference = format!("refs/playproof/staged/{}/{name}", state.id);
+        git.save(&staged, &state.kept.commit, "what was staged", &reference)?;
+    }
+    Ok(())
 }
 
 /// What every step of one check needs.
@@ -324,7 +353,7 @@ impl Job<'_> {
 
     /// The settings of the best version, so an attempt cannot bring its own.
     fn kept_config(&self, state: &State) -> Result<Config> {
-        let path = Path::new(&state.game).join(config::FILE).to_string_lossy().replace('\\', "/");
+        let path = tools::slashes(&Path::new(&state.game).join(config::FILE));
         let file = format!("{}:{path}", state.kept.commit);
         if !self.git.test(&["cat-file", "-e", &file])? {
             return Ok(Config::default());
@@ -373,7 +402,13 @@ impl Job<'_> {
         git.put(tree, &kept_tree)?;
         let again = measure_again(&project, config, with, ctx);
         put_swapped_back_now(git, state, &kept_tree, tree, folder)?;
-        before.bench = Some(again?);
+        let again = again?;
+        if let Some(problem) = score::new_failure(before.bench.as_ref(), &again) {
+            bail!(
+                "the best version did worse than before when it was measured again, so nothing can be compared. {problem}"
+            );
+        }
+        before.bench = Some(again);
         state.kept.evaluation = before.clone();
         score::grade(seen, config, Some(&before), &lost, with)
     }

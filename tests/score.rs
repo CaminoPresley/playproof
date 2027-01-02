@@ -55,10 +55,11 @@ fn measure(plan: &bench::Plan, _: &Context) -> anyhow::Result<Report> {
             ending: ending(word),
             frame_ms: vec![],
             load_seconds: None,
-            cpu_percent: 1.0,
+            cpu_percent: Some(1.0),
             memory_peak_mb: 1.0,
-            memory_growth_mb_per_minute: 0.0,
+            memory_growth_mb_per_minute: Some(0.0),
             gpu_percent: None,
+            measured_seconds: 20.0,
         })
         .collect();
     let failures = runs.iter().filter(|run| matches!(run.ending, Ending::Crashed | Ending::Froze)).count();

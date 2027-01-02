@@ -61,7 +61,8 @@ fn served() -> Vec<Served> {
     };
     let mut all = vec![
         Served {
-            hidden: &["deep"],
+            // A tool that only reads must not write a file either.
+            hidden: &["deep", "sarif"],
             ..tool(
                 "scan",
                 scan.clone(),

@@ -72,9 +72,11 @@ pub struct Files {
     pub gml: Vec<String>,
     /// Folders left out because they hold other people's code or build output.
     pub libraries: Vec<String>,
-    /// How many test, editor, generated and very large files were left out.
+    /// How many test, editor and generated files were left out.
     pub tests: usize,
     pub generated: usize,
+    /// Files over the size limit, which are left out too.
+    pub big: Vec<String>,
 }
 
 /// A bigger file is data or generated code.
@@ -139,8 +141,10 @@ impl Project {
             }
             if is_test(&name, self.engine) {
                 files.tests += 1;
-            } else if is_generated(&name) || entry.metadata().is_ok_and(|data| data.len() > MAX_FILE) {
+            } else if is_generated(&name) {
                 files.generated += 1;
+            } else if entry.metadata().is_ok_and(|data| data.len() > MAX_FILE) {
+                files.big.push(name);
             } else if let Some(lang) = lang {
                 files.code.push((name, lang));
             } else {
@@ -155,7 +159,12 @@ impl Project {
 
     /// A path from the project folder, with forward slashes.
     pub fn relative(&self, path: &Path) -> String {
-        path.strip_prefix(&self.root).unwrap_or(path).to_string_lossy().replace('\\', "/")
+        tools::slashes(path.strip_prefix(&self.root).unwrap_or(path))
+    }
+
+    /// Where one of its files is. None when it is missing, or a link leads out of the project.
+    pub fn inside(&self, file: &str) -> Option<PathBuf> {
+        tools::inside(&self.root, Path::new(file))
     }
 }
 

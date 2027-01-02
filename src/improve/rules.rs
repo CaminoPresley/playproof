@@ -54,7 +54,8 @@ impl Rules {
         let mut extra = config.improve.protect.clone();
         // A folder name protects everything in it.
         extra.extend(config.improve.protect.iter().map(|glob| format!("{}/**", glob.trim_end_matches('/'))));
-        extra.extend(config.bench.inputs.clone().map(|path| globset::escape(&path.replace('\\', "/"))));
+        extra.extend(config.bench.inputs.clone().map(|path| globset::escape(&tools::slashes(Path::new(&path)))));
+        extra.extend(runner_files(config).into_iter().map(String::from));
         extra.extend(scripts(config).iter().map(|path| globset::escape(path)));
         Ok(Self {
             tests: set(&[(&own(TESTS), true), (&own(TESTS_BY_CASE), false)])?,
@@ -77,6 +78,30 @@ impl Rules {
     }
 }
 
+/// Files that say what `npm test` or `make test` really does.
+fn runner_files(config: &Config) -> Vec<&'static str> {
+    let lines = [&config.commands.build, &config.commands.test].into_iter().flatten();
+    let words: Vec<&str> = lines.flat_map(|line| line.split([' ', '"', '\'', '&', ';', '|', '/', '\\'])).collect();
+    let runs = |names: &[&str]| words.iter().any(|word| names.contains(&word.trim_end_matches(".exe")));
+    let mut files = vec![];
+    if runs(&["npm", "npx", "pnpm", "yarn", "bun", "node"]) {
+        files.extend(["**/package.json", "**/.npmrc"]);
+    }
+    if runs(&["make", "gmake", "mingw32-make"]) {
+        files.extend(["**/{Makefile,makefile,GNUmakefile}", "**/*.mk"]);
+    }
+    if runs(&["just"]) {
+        files.push("**/{justfile,Justfile,.justfile}");
+    }
+    if runs(&["cargo"]) {
+        files.push("**/.cargo/**");
+    }
+    if runs(&["gradle", "gradlew", "mvn", "mvnw"]) {
+        files.extend(["**/*.gradle", "**/*.gradle.kts", "**/pom.xml"]);
+    }
+    files
+}
+
 /// Scripts that the build and test commands start. Changing one would change what "it passes" means.
 /// Game code that a command names, such as `python game.py`, stays free to change.
 fn scripts(config: &Config) -> Vec<String> {
@@ -94,7 +119,16 @@ fn scripts(config: &Config) -> Vec<String> {
 
 /// Changes when any installed extension changes. They live outside the game, but they help to judge it.
 pub fn extensions() -> Result<String> {
-    fingerprint(&tools::home()?.join("extensions"))
+    let folder = tools::home()?.join("extensions");
+    let mut all = fingerprint(&folder)?;
+    // The compiled programs, which lie in folders that the fingerprint leaves out.
+    for (name, extension) in crate::extensions::all(&folder)? {
+        let Some(program) = extension.ok().and_then(|extension| extension.program().ok()) else { continue };
+        if program.starts_with(&folder) {
+            all += &format!(" {name} {:x}", Sha256::digest(std::fs::read(program)?));
+        }
+    }
+    Ok(all)
 }
 
 fn fingerprint(folder: &Path) -> Result<String> {
@@ -129,6 +163,7 @@ mod tests {
     fn protects_tests_and_settings_but_not_game_code() {
         let mut config = Config::default();
         config.commands.test = Some("python tools/run_checks.py && ./ci.sh && python game.py --test".into());
+        config.commands.build = Some("npm run build && make assets".into());
         config.improve.protect = vec!["levels".into()];
         let rules = Rules::new(&config).unwrap();
         for path in [
@@ -142,6 +177,8 @@ mod tests {
             "game/.clang-tidy",
             "game/tools/run_checks.py",
             "game/ci.sh",
+            "game/package.json",
+            "game/Makefile",
             "game/levels/one.json",
             "game/Jump.Tests/Jump.cs",
             "game/src/jump_test.go",

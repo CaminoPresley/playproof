@@ -7,6 +7,7 @@ use std::env::consts::{ARCH, EXE_SUFFIX, OS};
 use std::io::Read;
 use std::path::{Path, PathBuf};
 use std::process::{Command, ExitStatus, Stdio};
+use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 #[derive(clap::Args)]
@@ -366,28 +367,23 @@ fn install(tool: &Tool, tools: &Path, ctx: &Context) -> Result<()> {
         bail!("playproof cannot install {} here. Install it with: {}", tool.name, tool.how_to_install());
     };
     std::fs::create_dir_all(tools).with_context(|| format!("cannot create {}", tools.display()))?;
-    let work = tools.join(format!(".{}-{}", tool.name, std::process::id()));
-    let result = download(release, &work, ctx).and_then(|bytes| {
-        unpack(tool.name, release, &bytes, &work)?;
-        let target = tools.join(tool.name);
-        if target.exists() {
-            std::fs::remove_dir_all(&target)
-                .with_context(|| format!("cannot replace {}: is it running?", target.display()))?;
-        }
-        std::fs::rename(&work, &target)?;
-        ctx.note(format!("Installed {} in {}", tool.name, target.display()));
-        Ok(())
-    });
-    if result.is_err() {
-        let _ = std::fs::remove_dir_all(&work);
+    // A new folder each time, so nothing from elsewhere gets installed. It goes away when something fails.
+    let work = tempfile::Builder::new().prefix(&format!(".{}-", tool.name)).tempdir_in(tools)?;
+    let bytes = download(release, work.path(), ctx)?;
+    unpack(tool.name, release, &bytes, work.path())?;
+    let target = tools.join(tool.name);
+    if target.exists() {
+        std::fs::remove_dir_all(&target)
+            .with_context(|| format!("cannot replace {}: is it running?", target.display()))?;
     }
-    result
+    std::fs::rename(work.keep(), &target)?;
+    ctx.note(format!("Installed {} in {}", tool.name, target.display()));
+    Ok(())
 }
 
 /// Fetches with curl, which Windows, macOS and nearly every Linux already have.
 fn download(release: &Release, work: &Path, ctx: &Context) -> Result<Vec<u8>> {
     ctx.note(format!("Downloading {}", release.url));
-    std::fs::create_dir_all(work)?;
     let file = work.join("download");
     let output = capture(
         Command::new("curl")
@@ -457,6 +453,18 @@ pub fn plain(path: PathBuf) -> PathBuf {
     }
 }
 
+/// A path with forward slashes, as git and every report write it. Elsewhere a backslash is part of a name.
+pub fn slashes(path: &Path) -> String {
+    let path = path.to_string_lossy();
+    if cfg!(windows) { path.replace('\\', "/") } else { path.into_owned() }
+}
+
+/// A file under `root`. None when it is missing, or when its name or a link on the way leads out.
+pub fn inside(root: &Path, file: &Path) -> Option<PathBuf> {
+    let path = root.join(file).canonicalize().ok()?;
+    path.starts_with(root.canonicalize().ok()?).then(|| plain(path))
+}
+
 /// Finds a program: first in `tools/<name>/` of playproof's folder, then on PATH.
 pub fn find(name: &str) -> Option<PathBuf> {
     let own = home().ok().and_then(|home| which::which_in(name, Some(home.join("tools").join(name)), ".").ok());
@@ -501,31 +509,39 @@ pub fn capture(command: &mut Command, limit: Duration) -> Result<Output> {
         std::thread::sleep(Duration::from_millis(20));
     };
     let time = start.elapsed();
-    Ok(Output { status, stdout: collect(out), stderr: collect(err), time })
+    Ok(Output { status, stdout: collect(out, &name)?, stderr: collect(err, &name)?, time })
 }
 
-type Pipe = std::sync::mpsc::Receiver<Vec<u8>>;
+/// More than any report a tool writes. Without a limit, a broken one would fill the memory.
+const MOST: usize = 256 * 1024 * 1024;
+
+/// What a program wrote so far, and a channel that closes when it is done.
+type Pipe = (Arc<Mutex<Vec<u8>>>, std::sync::mpsc::Receiver<()>);
 
 fn drain(stream: Option<impl Read + Send + 'static>) -> Pipe {
-    let (send, receive) = std::sync::mpsc::channel();
+    let (bytes, (open, closed)) = (Arc::new(Mutex::new(vec![])), std::sync::mpsc::channel());
+    let pipe = (bytes.clone(), closed);
     std::thread::spawn(move || {
-        let (Some(mut stream), mut part) = (stream, [0; 8192]) else { return };
+        let (_open, Some(mut stream), mut part) = (open, stream, [0; 8192]) else { return };
         while let Ok(size @ 1..) = stream.read(&mut part) {
-            if send.send(part[..size].to_vec()).is_err() {
-                break;
+            let mut bytes = bytes.lock().unwrap();
+            // Read on past the limit: a full pipe would block the program.
+            if bytes.len() <= MOST {
+                bytes.extend_from_slice(&part[..size]);
             }
         }
     });
-    receive
+    pipe
 }
 
 /// Reads what arrived. A grandchild that keeps the pipe open gets two seconds, then is left behind.
-fn collect(pipe: Pipe) -> String {
-    let (mut bytes, end) = (vec![], Instant::now() + Duration::from_secs(2));
-    while let Ok(part) = pipe.recv_timeout(end.saturating_duration_since(Instant::now())) {
-        bytes.extend(part);
+fn collect((bytes, closed): Pipe, name: &str) -> Result<String> {
+    let _ = closed.recv_timeout(Duration::from_secs(2));
+    let bytes = std::mem::take(&mut *bytes.lock().unwrap());
+    if bytes.len() > MOST {
+        bail!("{name} wrote more than {} MB, which cannot be right", MOST >> 20);
     }
-    String::from_utf8_lossy(&bytes).into_owned()
+    Ok(String::from_utf8_lossy(&bytes).into_owned())
 }
 
 /// Stops a program and everything it started.
@@ -543,7 +559,9 @@ pub fn family(pid: u32) -> Vec<(sysinfo::Pid, u64)> {
         let children =
             system.processes().values().filter(|it| it.parent() == Some(parent) && it.thread_kind().is_none());
         // Windows uses the numbers of ended programs again. A child that is older than its parent belongs to someone else.
-        family.extend(children.filter(|it| it.start_time() >= born).map(|it| (it.pid(), it.start_time())));
+        let children = children.filter(|it| it.start_time() >= born).map(|it| (it.pid(), it.start_time()));
+        let new: Vec<_> = children.filter(|child| !family.contains(child)).collect();
+        family.extend(new);
         next += 1;
     }
     family

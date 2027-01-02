@@ -1,7 +1,7 @@
 //! Plays the game once and watches it.
 use super::frames::{self, Frame, FrameSource};
 use super::input;
-use super::usage::{Family, Gpu, Sample};
+use super::usage::{Family, Gpu, MARK, Sample};
 use super::{Ending, Plan, Run, stats};
 use crate::throttle::{self, Limits, Running};
 use crate::{config, tools};
@@ -56,13 +56,16 @@ impl Game {
             prepare(&mut command)?;
         }
         let name = command.get_program().to_string_lossy().into_owned();
+        // The temporary folder has a name of its own in every run.
+        let mark = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
+        command.env(MARK, &mark);
         let start = Instant::now();
         let running = if plan.limits == Limits::default() {
             Running::new(command.spawn().with_context(|| format!("cannot start {name}"))?, vec![])
         } else {
             throttle::apply(&plan.limits, command)?
         };
-        let family = Family::new(running.child.id())?;
+        let family = Family::new(running.child.id(), &mark)?;
         Ok(Self { running, family, start, output, left: false })
     }
 
@@ -170,6 +173,8 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
     game.stop();
     if source == "none" {
         notes.push(format!("no frame times, so no FPS: {}", problems.join("; ")));
+    } else if source == frames::OWN_LOG {
+        notes.push(format!("only the game itself counted its frames, so nobody checked them: {}", problems.join("; ")));
     }
     // A source that only tells its frames at the end shows a freeze only now.
     let last = frames.last().map_or(0.0, |frame| frame.at);
@@ -181,7 +186,7 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
     };
 
     let settings = &plan.settings;
-    let load_seconds = frames.first().filter(|_| found.sees_first).map(|frame| frame.at);
+    let load_seconds = found.first;
     if let Some(load) = load_seconds.filter(|&load| load > settings.warmup) {
         notes.push(format!("the first frame came after {load:.1} s, later than the warmup: raise `warmup`"));
     }
@@ -194,16 +199,19 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
         frame_ms: frames.iter().filter(|frame| window.contains(&frame.at)).map(|frame| frame.ms).collect(),
         load_seconds,
         cpu_percent: match (busy.first(), busy.last()) {
-            (Some(first), Some(last)) if last.at > first.at => (last.cpu - first.cpu) / (last.at - first.at) * 100.0,
-            _ => 0.0,
+            (Some(first), Some(last)) if last.at > first.at => {
+                Some((last.cpu - first.cpu) / (last.at - first.at) * 100.0)
+            }
+            _ => None,
         },
         memory_peak_mb: samples.iter().map(|sample| sample.memory_mb).fold(0.0, f64::max),
         memory_growth_mb_per_minute: stats::growth(&measured),
         gpu_percent: (!gpu.is_empty()).then(|| gpu.iter().sum::<f64>() / gpu.len() as f64),
+        measured_seconds: (window.end - window.start).max(0.0),
     };
     let cores = std::thread::available_parallelism().map_or(1, usize::from) as f64;
     let computer = busy.iter().map(|sample| sample.computer_percent).sum::<f64>() / busy.len().max(1) as f64;
-    let others = (computer - run.cpu_percent / cores).max(taken);
+    let others = (computer - run.cpu_percent.unwrap_or_default() / cores).max(taken);
     Ok(Played { run, source, notes, spoiled, others })
 }
 
@@ -221,6 +229,7 @@ fn watch(
     let mut hung_since = None;
     let (ending, ended) = loop {
         let now = game.start.elapsed().as_secs_f64();
+        let launched = game.left;
         if let Some(status) = game.ended()? {
             break if !status.success() {
                 let words = game.last_words();
@@ -231,6 +240,12 @@ fn watch(
                 notes.push(format!(
                     "ended by itself after {now:.1} s, before the {} s warmup was over",
                     settings.warmup
+                ));
+                (Ending::ExitedEarly, now)
+            } else if launched && now < end {
+                notes.push(format!(
+                    "ended after {now:.1} s. Its launcher had left before, so nobody can say whether it crashed: start \
+                     the game itself in `command`, not its launcher"
                 ));
                 (Ending::ExitedEarly, now)
             } else {
@@ -280,27 +295,36 @@ fn watch(
 struct Found {
     source: &'static str,
     frames: Vec<Frame>,
-    sees_first: bool,
+    /// When the first one came, from any source that sees it.
+    first: Option<f64>,
     /// Its frames were counted while the game ran.
     live: bool,
 }
 
-/// The frames of the best source that has any.
+/// The frames of the best source that has any. What others saw counts for more than what the game says about itself,
+/// unless they missed most of it.
 fn collect(sources: Vec<Box<dyn FrameSource>>, late: &[f64], problems: &mut Vec<String>) -> Found {
-    let mut best = Found { source: "none", frames: vec![], sees_first: false, live: false };
+    let (mut best, mut first) = (Found { source: "none", frames: vec![], first: None, live: false }, None);
+    let seconds = |frames: &[Frame]| frames.iter().map(|frame| frame.ms).sum::<f64>();
     for (mut source, late) in sources.into_iter().zip(late) {
         let (name, sees_first, live) = (source.name(), source.sees_first_frame(), source.seen().is_some());
         match source.finish() {
             Ok(frames) if frames.is_empty() => problems.push(format!("{name} saw no frames")),
-            Ok(frames) if best.frames.is_empty() => {
-                let frames = frames.into_iter().map(|frame| Frame { at: frame.at + late, ..frame }).collect();
-                best = Found { source: name, frames, sees_first, live };
+            Ok(frames) => {
+                let frames: Vec<_> = frames.into_iter().map(|frame| Frame { at: frame.at + late, ..frame }).collect();
+                if sees_first {
+                    first = first.or(frames.first().map(|frame| frame.at));
+                }
+                if seconds(&frames) >= seconds(&best.frames) / 2.0 {
+                    best = Found { source: name, frames, first: None, live };
+                } else {
+                    problems.push(format!("{name} missed most frames"));
+                }
             }
-            Ok(_) => {}
             Err(error) => problems.push(format!("{error:#}")),
         }
     }
-    best
+    Found { first, ..best }
 }
 
 #[cfg(test)]

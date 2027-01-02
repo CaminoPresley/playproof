@@ -43,14 +43,14 @@ pub fn count() -> usize {
 
 /// Reads all GML files of a game, given as path and text.
 pub fn check(files: &[(String, String)]) -> Result<Vec<Finding>> {
-    let hidden: Vec<String> = files.iter().map(|(_, text)| hide_comments(text)).collect();
+    let hidden: Vec<String> = files.iter().map(|(_, text)| hide(text, true)).collect();
     let mut findings = vec![];
     for rule in rules()? {
         let pattern = Regex::new(&rule.regex).with_context(|| rule.id.clone())?;
         let names = Regex::new(&rule.files)?;
         let unless = rule.unless.as_deref().map(Regex::new).transpose()?;
         for ((file, text), code) in files.iter().zip(&hidden) {
-            if !names.is_match(file) || unless.as_ref().is_some_and(|unless| unless.is_match(text)) {
+            if !names.is_match(file) || unless.as_ref().is_some_and(|unless| unless.is_match(&hide(text, false))) {
                 continue;
             }
             for found in pattern.captures_iter(code) {
@@ -106,12 +106,15 @@ fn always_runs(before: &str) -> bool {
         && !word(before, &["exit", "return"])
 }
 
-/// Blanks comments and the inside of strings, and keeps every position.
-fn hide_comments(text: &str) -> String {
+/// Blanks comments, and the inside of `strings` too. Every position stays.
+fn hide(text: &str, strings: bool) -> String {
     static HIDDEN: std::sync::LazyLock<Regex> = std::sync::LazyLock::new(|| {
         Regex::new(r#"(?s)//[^\n]*|/\*.*?\*/|"(?:\\.|[^"\\\n])*""#).expect("a fixed pattern")
     });
     let blank = |found: &regex::Captures| {
+        if !strings && found[0].starts_with('"') {
+            return found[0].to_string();
+        }
         found[0]
             .bytes()
             .map(|byte| {
@@ -142,6 +145,15 @@ mod tests {
             };
             rule.bad.iter().for_each(|code| assert!(finds(code), "missed: {}\n{code}", rule.id));
             rule.good.iter().for_each(|code| assert!(!finds(code), "false alarm: {}\n{code}", rule.id));
+        }
+    }
+
+    #[test]
+    fn a_comment_does_not_count_as_a_check() {
+        for rule in rules().unwrap().iter().filter(|rule| rule.unless.is_some()) {
+            let code = format!("{}\n// {}", rule.bad[0], rule.good.join(" ").replace('\n', " "));
+            let found = check(&[(rule.example_file.clone(), code)]).unwrap();
+            assert!(found.iter().any(|finding| finding.rule == rule.id), "{}", rule.id);
         }
     }
 

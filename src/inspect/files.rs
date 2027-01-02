@@ -1,4 +1,5 @@
 //! The list of files in a compiled game, and short reads from them. Nothing here starts a program.
+use crate::tools;
 use anyhow::{Context as _, Result, bail, ensure};
 use regex::bytes::Regex;
 use std::fs::File;
@@ -116,7 +117,7 @@ fn walk(root: &Path) -> Result<Vec<String>> {
         if entry.file_type().is_some_and(|kind| kind.is_file())
             && let Ok(path) = entry.path().strip_prefix(root)
         {
-            all.push(path.to_string_lossy().replace('\\', "/"));
+            all.push(tools::slashes(path));
         }
         ensure!(all.len() <= MOST, "{} holds more than {MOST} files. Point at the game's own folder", root.display());
     }
