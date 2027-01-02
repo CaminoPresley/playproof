@@ -48,4 +48,4 @@ playproof improve check -m "pool the bullets"           # keep it if the game go
 - **Limits that change the whole computer** (GPU clocks, and the network on Windows and macOS) need `--allow-system-changes`. They are undone afterwards, and `playproof throttle --reset` undoes what a crash left behind.
 - Use it on games you own or may test.
 
-[How the judging works](openevolve/README.md) · [Developing playproof](DEVELOPING.md) · [Apache License 2.0](LICENSE)
+[How the judging works](openevolve/README.md) · [Developing playproof](DEVELOPING.md) · [MIT License](LICENSE)
