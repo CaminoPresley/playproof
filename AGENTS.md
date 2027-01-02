@@ -17,7 +17,9 @@ Run `bin/playproof` (`bin\playproof.exe` on Windows). Add `--json` to any comman
 | Bring out hidden race conditions | `playproof throttle --shake -- <program>` |
 | Look inside a compiled game | `playproof inspect <folder>` |
 
-`scan` and `inspect` never run the game's code. The others do.
+`scan` and `inspect` never run the game's code. The others do. Every result lists what was not checked or measured: tell your user, and do not call that part fine.
+
+Ask your user before `--allow-system-changes` (it slows the whole computer's network or GPU until the run ends) and before `bench record` (it records their keyboard and mouse in the game). `playproof throttle --reset` undoes limits that a crash left behind.
 
 ## Improve a game
 
@@ -34,12 +36,12 @@ Run `bin/playproof` (`bin\playproof.exe` on Windows). Add `--json` to any comman
 
 2. `playproof improve start` scores the game as it is now. It needs a clean git tree and works on its own branch.
 3. Make one change. Then run `playproof improve check -m "what you changed"`.
-4. Exit code 0: it was better and is kept. Exit code 1: it was undone, and the output says why. Read that before the next try.
+4. `check` can take minutes: it builds, tests, scans and plays the game several times. Exit code 0: it was better and is kept. Exit code 1: it was undone, and the output says why. Read that before the next try.
 5. Repeat. `playproof improve status` shows the best score and ideas worth another look. `playproof improve stop` ends it.
 
-OpenEvolve keeps the history and ranks the attempts. Fix causes: hiding a warning, deleting a test or removing a feature does not raise the score.
+OpenEvolve keeps the history and ranks the attempts; this needs [uv](https://docs.astral.sh/uv/). Fix causes: hiding a warning, changing a test, or removing a feature or the only call to it does not raise the score.
 
-**Frame times.** PresentMon (Windows), MangoHud (Linux) and Metal's HUD (macOS) measure most games from outside. If none works, let the game write its own: when the environment variable `PLAYPROOF_FRAMES` is set, append one line per frame to that file, the milliseconds since the previous frame.
+**Frame times.** PresentMon (Windows), MangoHud (Linux) and Metal's HUD (macOS) measure most games from outside. On Windows this needs an administrator terminal, or a user in the group "Performance Log Users". If none works, let the game write its own: when the environment variable `PLAYPROOF_FRAMES` is set, append one line per frame to that file, the milliseconds since the previous frame.
 
 ## Add a feature
 

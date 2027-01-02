@@ -36,6 +36,7 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     let player = super::real_user();
     if let Some((user, _)) = player {
         become_at_home(&mut command, user);
+        std::os::unix::fs::chown(&folder.0, Some(user), None)?;
     }
     // Each undo step also runs when a later part of this function fails.
     let mut undo = vec![];
@@ -72,21 +73,20 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
         need("taskset", "util-linux")?;
         words.extend(["taskset".into(), "-c".into(), pick_cores(cores)?.into()]);
     }
+    // From here on nothing needs root any more, and the game must not get it.
+    let (user, group) = player.unwrap_or(unsafe { (libc::geteuid(), libc::getegid()) });
+    if player.is_some() {
+        need("setpriv", "util-linux")?;
+        let options = [format!("--reuid={user}"), format!("--regid={group}"), "--init-groups".into(), "--".into()];
+        words.push("setpriv".into());
+        words.extend(options.map(OsString::from));
+    }
     if let Some(network) = &limits.network {
         need("unshare", "util-linux")?;
         need("tc", "iproute2")?;
         std::fs::write(folder.0.join("resolv.conf"), format!("nameserver {DNS}\n"))?;
-        words.push("unshare".into());
-        // Root needs no pretended root, and could not turn into the real user inside of one.
-        words.extend(
-            (player.is_none()).then_some(["--user", "--map-root-user"]).into_iter().flatten().map(OsString::from),
-        );
-        words.extend(["--net", "--mount", "--"].map(OsString::from));
-        script += &network_script(network, player.is_none());
-    }
-    if let Some((user, group)) = player {
-        need("setpriv", "util-linux")?;
-        writeln!(script, "set -- setpriv --reuid={user} --regid={group} --init-groups -- \"$@\"")?;
+        words.extend(["unshare", "--user", "--map-root-user", "--net", "--mount", "--"].map(OsString::from));
+        script += &network_script(network, user, group);
     }
     script += HAND_OVER;
     words.extend(["sh".into(), "-c".into(), script.into(), "sh".into(), folder.0.clone().into_os_string()]);
@@ -154,9 +154,8 @@ fn mount_point(folder: &Path) -> PathBuf {
 ///
 /// Packets to this same computer pass `lo` once each way. Packets to elsewhere pass `play0` on the way out, and come
 /// in through `play1`, because only leaving packets can be slowed.
-///
-/// `pretended`: the script only looks like root, and hands the game its real user back.
-fn network_script(network: &Network, pretended: bool) -> String {
+/// At the end it hands the game its real user back.
+fn network_script(network: &Network, user: u32, group: u32) -> String {
     let mut netem = format!("netem delay {}us", network.lag_ms * 500);
     if network.loss_percent > 0.0 {
         let _ = write!(netem, " loss {}%", network.loss_percent);
@@ -168,12 +167,6 @@ fn network_script(network: &Network, pretended: bool) -> String {
         room = (u64::from(kbps) * u64::from(1000 + network.lag_ms) / 8 / 1500).max(20);
     }
     let _ = write!(netem, " limit {room}");
-    let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
-    let hand_back = if pretended {
-        format!(r#"set -- unshare --user --map-user={user} --map-group={group} -- "$@""#)
-    } else {
-        String::new()
-    };
     format!(
         r#"
 if [ -e /etc/resolv.conf ]; then mount --bind "$dir/resolv.conf" /etc/resolv.conf; fi
@@ -192,7 +185,7 @@ ip link set play1 up
 tc qdisc add dev play1 root {netem}
 tc qdisc add dev play0 handle ffff: ingress
 tc filter add dev play0 parent ffff: matchall action mirred egress redirect dev play1
-{hand_back}
+set -- unshare --user --map-user={user} --map-group={group} -- "$@"
 "#
     )
 }
@@ -225,11 +218,10 @@ fn join_network(pid: u32) -> Result<()> {
     let mut command = Command::new(pasta);
     // Without --no-map-gw, the router's address would lead to this computer.
     command.args(["--config-net", "--quiet", "--ns-ifname", "play0", "--dns-forward", DNS, "--no-map-gw"]);
-    if unsafe { libc::geteuid() } == 0 {
+    if let Some((user, group)) = super::real_user() {
+        command.uid(user).gid(group);
+    } else if unsafe { libc::geteuid() } == 0 {
         command.args(["--runas", "0"]);
-    }
-    if super::real_user().is_some() {
-        command.arg("--netns-only");
     }
     let output = tools::capture(command.arg(pid.to_string()), Duration::from_secs(20))?;
     ensure!(output.success(), "pasta cannot connect the game's network: {}", output.stderr.trim());
@@ -365,7 +357,7 @@ mod tests {
 
     #[test]
     fn each_way_gets_half_the_lag() {
-        let script = network_script(&Network { lag_ms: 101, loss_percent: 2.5, kbps: Some(2000) }, true);
+        let script = network_script(&Network { lag_ms: 101, loss_percent: 2.5, kbps: Some(2000) }, 1000, 1000);
         assert!(script.contains("dev lo root netem delay 50500us loss 2.5% rate 2000kbit limit 183"), "{script}");
     }
 
