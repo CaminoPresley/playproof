@@ -1,0 +1,115 @@
+# A commit on main titled "vX.Y.Z: what changed" is built for every system and published as release vX.Y.Z,
+# with the commit message as its notes. Started by hand, or by a pull request that changes how playproof is packed or
+# installed, it builds and tries the packages but publishes nothing.
+name: Release
+
+on:
+  push:
+    branches: [main]
+  pull_request:
+    paths: ['.github/**', 'install.*', 'build-extension.*', 'Cargo.toml']
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+concurrency:
+  group: release-${{ github.ref }}
+  cancel-in-progress: false
+
+jobs:
+  version:
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    outputs:
+      tag: ${{ steps.tag.outputs.tag }}
+      build: ${{ steps.tag.outputs.build }}
+    steps:
+      - uses: actions/checkout@v4
+      - id: tag
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title=$(git log -1 --format=%s)
+          tag=$(printf '%s\n' "$title" | sed -nE 's/^(v[0-9]+\.[0-9]+\.[0-9]+): .*/\1/p')
+          cargo_version=$(sed -n 's/^version = "\(.*\)"/\1/p' Cargo.toml | head -1)
+          if [ "$GITHUB_EVENT_NAME" != push ]; then
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          elif [ -z "$tag" ]; then
+            echo "No 'vX.Y.Z: ' at the start of the title: nothing to release."
+          elif [ "$tag" != "v$cargo_version" ]; then
+            echo "::error::The title says $tag but Cargo.toml says v$cargo_version"; exit 1
+          elif gh release view "$tag" > /dev/null 2>&1; then
+            echo "$tag is already released."
+          else
+            echo "tag=$tag" >> "$GITHUB_OUTPUT"
+            echo "build=true" >> "$GITHUB_OUTPUT"
+          fi
+
+  test:
+    # A pull request runs these tests by itself.
+    if: github.event_name != 'pull_request'
+    uses: ./.github/workflows/ci.yml
+
+  build:
+    needs: version
+    if: needs.version.outputs.build == 'true'
+    strategy:
+      matrix:
+        # Linux on 22.04: a program built there also runs on newer systems.
+        include:
+          - { os: blacksmith-4vcpu-windows-2025, name: windows-x64, target: x86_64-pc-windows-msvc }
+          - { os: blacksmith-6vcpu-macos-26, name: macos-arm64, target: aarch64-apple-darwin }
+          - { os: blacksmith-6vcpu-macos-26, name: macos-x64, target: x86_64-apple-darwin }
+          - { os: blacksmith-4vcpu-ubuntu-2204, name: linux-x64, target: x86_64-unknown-linux-gnu }
+          - { os: blacksmith-4vcpu-ubuntu-2204-arm, name: linux-arm64, target: aarch64-unknown-linux-gnu }
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 40
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+        with:
+          targets: ${{ matrix.target }}
+      - uses: Swatinem/rust-cache@v2
+        with:
+          key: release-${{ matrix.target }}
+      - name: Build
+        run: cargo build --release --locked --target ${{ matrix.target }}
+      - name: Collect the licences of the libraries inside the program
+        uses: taiki-e/install-action@v2
+        with:
+          tool: cargo-about
+      - run: cargo about generate --locked --fail --target ${{ matrix.target }} .github/licenses.hbs -o THIRD-PARTY-LICENSES.html
+      - name: Pack
+        run: bash .github/pack.sh "${{ matrix.name }}" "target/${{ matrix.target }}/release"
+      - name: Try the package like a new user
+        run: bash .github/try-package.sh "dist/playproof-${{ matrix.name }}.zip"
+      - uses: actions/upload-artifact@v4
+        with:
+          name: playproof-${{ matrix.name }}
+          path: dist/*.zip
+          if-no-files-found: error
+          compression-level: 0
+
+  publish:
+    needs: [version, build, test]
+    if: needs.version.outputs.tag != ''
+    runs-on: blacksmith-2vcpu-ubuntu-2404
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/download-artifact@v4
+        with:
+          path: dist
+          merge-multiple: true
+      - name: Publish
+        env:
+          GH_TOKEN: ${{ github.token }}
+          TAG: ${{ needs.version.outputs.tag }}
+        run: |
+          git log -1 --format=%b | grep -v '^Co-Authored-By:' > notes.md
+          (cd dist && sha256sum *.zip > SHA256SUMS && cat SHA256SUMS)
+          gh release create "$TAG" dist/*.zip dist/SHA256SUMS install.sh install.ps1 --target "$GITHUB_SHA" --title "playproof ${TAG#v}" --notes-file notes.md --latest

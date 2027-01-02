@@ -1,0 +1,212 @@
+id: unity-event-never-removed
+language: CSharp
+severity: warning
+message: This object listens to a long-lived event and never stops, so after it is destroyed the event still calls it.
+note: "Remove it in OnDisable or OnDestroy with `$EVENT -= ...`. A lambda cannot be removed: use a named method."
+rule:
+  any:
+    - pattern: { context: '$EVENT += $HANDLER;', selector: assignment_expression }
+      kind: assignment_expression
+    - kind: invocation_expression
+      all:
+        - has: { field: function, has: { field: name, regex: ^AddListener$ } }
+        - has: { field: function, has: { field: expression, pattern: $EVENT } }
+        - has: { field: arguments, has: { kind: argument, has: { pattern: $HANDLER } } }
+  inside:
+    stopBy: end
+    kind: class_declaration
+    has: { kind: base_list }
+    not:
+      any:
+        - has: { stopBy: end, any: [{ pattern: { context: '$EVENT -= $OTHER;', selector: assignment_expression } }, { pattern: $EVENT.RemoveListener($OTHER) }, { pattern: $EVENT.RemoveAllListeners() }] }
+        - has: { stopBy: end, kind: invocation_expression, regex: ^DontDestroyOnLoad }
+constraints:
+  # Only events that outlive this object: static ones, and those of a singleton.
+  EVENT: { regex: '^[A-Z]\w*(Events?|Signals?|Bus|Hub|Messages|Channel)\.[A-Z]\w*$|^([A-Z]\w*\.)+([Ii]nstance\.)?(on[A-Z]\w*|On[A-Z]\w*|\w*(Changed|Loaded|Unloaded|Died|Event|Received|Started|Ended|Paused|Updated|performed|Completed))$' }
+  HANDLER: { any: [{ kind: identifier, regex: '^(On|Handle|Update|Show|Refresh|Set|[A-Z])\w*$' }, { kind: lambda_expression }] }
+metadata:
+  category: bug
+  bad:
+    - "class A : MonoBehaviour { void OnEnable() { GameEvents.OnScoreChanged += Refresh; } }"
+    - "class A : MonoBehaviour { void Start() { GameEvents.RoomEntered += OnRoom; } }"
+    - "class A : MonoBehaviour { void Start() { SceneManager.sceneLoaded += OnLoaded; } }"
+    - "class A : MonoBehaviour { void Start() { Game.Instance.OnPaused.AddListener(Hide); } }"
+  good:
+    - "class A : MonoBehaviour { void OnEnable() { GameEvents.OnScoreChanged += Refresh; } void OnDisable() { GameEvents.OnScoreChanged -= Refresh; } }"
+    - "class A : MonoBehaviour { void Start() { button.onClick.AddListener(Hide); Stats.Total += 1; } }"
+---
+id: unity-frame-rate-movement
+language: CSharp
+severity: warning
+message: This moves the same distance every frame, so the game runs faster on a faster computer.
+note: Multiply by Time.deltaTime.
+rule:
+  any:
+    - { kind: assignment_expression, any: [{ pattern: { context: '$T.position += $D;', selector: assignment_expression } }, { pattern: { context: '$T.localPosition += $D;', selector: assignment_expression } }, { pattern: { context: '$T.eulerAngles += $D;', selector: assignment_expression } }] }
+    - { kind: invocation_expression, has: { field: function, regex: '(^|\.)transform\.(Translate|Rotate)$' } }
+  all:
+    - any:
+        - not: { inside: { stopBy: end, kind: method_declaration, regex: '(?i)delta|\bdt\b|DOTween|Lerp' } }
+        # Only fixed numbers, so time cannot be in it, even when the method uses time elsewhere.
+        - { regex: '(=|Translate\(|Rotate\()(new\s|[A-Z]\w*(\.\w+)*|[\d.]+[fd]?|[\s*+/(),-])+$', not: { regex: '(?i)delta' } }
+    # The mouse already gives the distance since the last frame.
+    - not: { regex: '(?i)mouse|look' }
+  inside:
+    stopBy: end
+    kind: method_declaration
+    all:
+      # Set from scratch each frame, and then adjusted.
+      - not: { has: { stopBy: end, kind: assignment_expression, regex: '^[\w.]*\.(localPosition|position|eulerAngles|rotation|localRotation|localEulerAngles)\s*=[^=]' } }
+metadata:
+  category: bug
+  scope: render
+  bad:
+    - "class A { void Update() { transform.position += Vector3.forward * speed; } }"
+    - "class A { void Update() { transform.Rotate(0, 90 * Time.deltaTime, 0); transform.position += Vector3.up * 0.01f; } }"
+    - "class A { void Update() { Spin(); } void Spin() { transform.Rotate(0, 2, 0); } }"
+  good:
+    - "class A { void Update() { transform.position += Vector3.forward * speed * Time.deltaTime; } }"
+    - "class A { void Update() { var step = speed * Time.deltaTime; transform.Translate(0, 0, step); } }"
+    - "class A { void FixedUpdate() { transform.position += step; } }"
+    - "class A { void Update() { transform.Rotate(0, Input.GetAxis(\"Mouse X\") * 3, 0); } }"
+    - "class A { void LateUpdate() { transform.position = target.position; transform.position += offset; } }"
+    - "class A { void Update() { if (Input.GetKeyDown(KeyCode.A)) { transform.position += Vector3.left; } } }"
+---
+id: unity-force-in-update
+language: CSharp
+severity: warning
+message: A steady force in Update is added more often on a faster computer, so objects get pushed harder there.
+note: Read input in Update, and add the force in FixedUpdate.
+rule:
+  kind: invocation_expression
+  has: { field: function, regex: '\.(AddForce|AddTorque|AddRelativeForce|AddForceAtPosition)$' }
+  not: { has: { field: arguments, regex: 'Impulse|VelocityChange' } }
+metadata:
+  category: bug
+  scope: render
+  bad:
+    - "class A { void Update() { body.AddForce(Vector3.up * lift); } }"
+  good:
+    - "class A { void FixedUpdate() { body.AddForce(Vector3.up * lift); } }"
+    - "class A { void Update() { if (Input.GetButtonDown(\"Jump\")) { body.AddForce(Vector3.up * lift, ForceMode.Impulse); } } }"
+---
+id: unity-input-in-fixed-update
+language: CSharp
+severity: error
+message: Key presses last one frame, and FixedUpdate does not run every frame, so some presses are lost.
+note: Read the press in Update, keep it in a field, and use it in FixedUpdate.
+rule:
+  any:
+    - { kind: invocation_expression, has: { field: function, regex: '^(UnityEngine\.)?Input\.Get(Key|Button|MouseButton)(Down|Up)$' } }
+    - { kind: member_access_expression, regex: '\.(wasPressedThisFrame|wasReleasedThisFrame)$' }
+metadata:
+  category: bug
+  scope: fixed
+  bad:
+    - "class A { void FixedUpdate() { if (Input.GetKeyDown(KeyCode.Space)) { Jump(); } } }"
+  good:
+    - "class A { void Update() { if (Input.GetKeyDown(KeyCode.Space)) { jump = true; } } void FixedUpdate() { if (jump) { Jump(); } } }"
+---
+id: unity-pickup-counts-twice
+language: CSharp
+severity: info
+message: Destroy works at the end of the frame, so a player with two colliders collects this twice.
+note: Turn off the collider, or set a `taken` flag, before you give the reward.
+rule:
+  kind: invocation_expression
+  pattern: Destroy(gameObject)
+  inside:
+    stopBy: end
+    kind: method_declaration
+    all:
+      - has: { field: name, regex: '^On(Trigger|Collision)Enter(2D)?$' }
+      - has:
+          stopBy: end
+          any:
+            - { kind: assignment_expression, pattern: { context: '$TOTAL += $N;', selector: assignment_expression } }
+            - { kind: postfix_unary_expression, pattern: $TOTAL++ }
+            - { kind: invocation_expression, has: { field: function, regex: '\.(Add|Give|Collect|Gain)(Coins?|Gold|Item|Score|Ammo|Money|Points)?$' } }
+      - not: { regex: '(?i)enabled\s*=\s*false|SetActive\(false|taken|collected|picked|used|isdead|destroyed' }
+metadata:
+  category: bug
+  bad:
+    - "class A { void OnTriggerEnter(Collider other) { if (other.CompareTag(\"Player\")) { Score.total += 10; Destroy(gameObject); } } }"
+  good:
+    - "class A { void OnTriggerEnter(Collider other) { if (taken) return; taken = true; Score.total += 10; Destroy(gameObject); } }"
+    - "class A { void OnTriggerEnter(Collider other) { Explode(); Destroy(gameObject); } }"
+---
+id: unity-keep-alive-copies
+language: CSharp
+severity: warning
+message: Each time this scene loads, one more copy of this object stays alive.
+note: Keep the first one in a static field, and destroy the object when that field is already set.
+rule:
+  kind: invocation_expression
+  any: [{ pattern: DontDestroyOnLoad(gameObject) }, { pattern: DontDestroyOnLoad(this) }, { pattern: DontDestroyOnLoad(this.gameObject) }]
+  inside:
+    stopBy: end
+    kind: class_declaration
+    has: { kind: base_list, regex: '^:\s*\w*Behaviour' }
+    not: { has: { stopBy: end, kind: invocation_expression, any: [{ has: { field: function, regex: '^(Object\.)?Destroy(Immediate)?$' } }, { has: { field: function, regex: '^FindObjectsOfType' } }] } }
+metadata:
+  category: bug
+  bad:
+    - "class Music : MonoBehaviour { void Awake() { DontDestroyOnLoad(gameObject); } }"
+  good:
+    - "class Music : MonoBehaviour { void Awake() { if (Instance != null) { Destroy(gameObject); return; } Instance = this; DontDestroyOnLoad(gameObject); } }"
+---
+id: unity-coroutine-not-started
+language: CSharp
+severity: error
+message: Calling a coroutine like a normal method does nothing. None of its code runs.
+note: "Use StartCoroutine($NAME(..)), or `yield return $NAME(..)` inside another coroutine."
+rule:
+  kind: expression_statement
+  has: { kind: invocation_expression, has: { field: function, kind: identifier, pattern: $NAME } }
+  inside:
+    stopBy: end
+    kind: class_declaration
+    has:
+      stopBy: end
+      kind: method_declaration
+      all: [{ has: { field: returns, regex: '^(System\.Collections\.)?IEnumerator$' } }, { has: { field: name, pattern: $NAME } }]
+metadata:
+  category: bug
+  bad:
+    - "class A { void Die() { FadeOut(); } IEnumerator FadeOut() { yield return null; } }"
+  good:
+    - "class A { void Die() { StartCoroutine(FadeOut()); } IEnumerator FadeOut() { yield return null; } }"
+---
+id: unity-stop-new-coroutine
+language: CSharp
+severity: error
+message: This makes a new coroutine and stops that one, while the running one goes on.
+note: Keep what StartCoroutine returns, and pass that to StopCoroutine.
+rule:
+  kind: invocation_expression
+  all:
+    - has: { field: function, regex: '^(this\.)?StopCoroutine$' }
+    - has: { field: arguments, has: { kind: argument, has: { kind: invocation_expression, not: { regex: ^nameof } } } }
+metadata:
+  category: bug
+  bad:
+    - "class A { void Stop() { StopCoroutine(FadeOut()); } }"
+  good:
+    - "class A { void Stop() { StopCoroutine(fade); StopCoroutine(nameof(FadeOut)); } }"
+---
+id: unity-pause-stops-own-timer
+language: CSharp
+severity: error
+message: Time.timeScale is 0 here, so WaitForSeconds never ends and the game stays paused.
+note: Use WaitForSecondsRealtime.
+rule:
+  kind: yield_statement
+  has: { kind: object_creation_expression, has: { field: type, regex: ^WaitForSeconds$ } }
+  follows: { stopBy: end, any: [{ pattern: Time.timeScale = 0; }, { pattern: Time.timeScale = 0f; }] }
+  not: { follows: { stopBy: end, kind: expression_statement, has: { pattern: { context: 'Time.timeScale = $N;', selector: assignment_expression } }, not: { regex: '= 0f?;' } } }
+metadata:
+  category: bug
+  bad:
+    - "class A { IEnumerator HitStop() { Time.timeScale = 0f; yield return new WaitForSeconds(0.1f); Time.timeScale = 1f; } }"
+  good:
+    - "class A { IEnumerator HitStop() { Time.timeScale = 0f; yield return new WaitForSecondsRealtime(0.1f); Time.timeScale = 1f; yield return new WaitForSeconds(1f); } }"

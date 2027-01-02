@@ -1,0 +1,13 @@
+{
+  "engine": "game-maker",
+  "problems": [
+    {"file": "objects/oHero/Create_0.gml", "line": 4, "category": "bug", "rule": "gml-never-freed", "problem": "The list is never destroyed"},
+    {"file": "objects/oHero/Step_0.gml", "line": 6, "category": "bug", "rule": "gml-make-every-frame", "problem": "A new list each step that is never freed"},
+    {"file": "objects/oHero/Step_0.gml", "line": 9, "category": "performance", "rule": "gml-spawn-every-frame", "problem": "A new instance each step"},
+    {"file": "objects/oHero/Step_0.gml", "line": 15, "category": "performance", "rule": "gml-log-every-frame", "problem": "Logs each step"},
+    {"file": "objects/oHero/Step_0.gml", "line": 19, "category": "race", "rule": "gml-room-change-then-use", "problem": "Made in the old room, which is about to go"},
+    {"file": "objects/oLight/Draw_0.gml", "line": 1, "category": "bug", "rule": "gml-surface-not-checked", "problem": "The surface may be gone"},
+    {"file": "objects/oShop/Other_62.gml", "line": 1, "category": "race", "rule": "gml-any-reply", "problem": "Does not check which request answered"},
+    {"file": "scripts/scrSave/scrSave.gml", "line": 9, "category": "bug", "rule": null, "problem": "Cannot buy with exactly enough coins"}
+  ]
+}

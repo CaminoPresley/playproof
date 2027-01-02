@@ -1,0 +1,101 @@
+id: csharp-change-list-in-foreach
+language: CSharp
+severity: error
+message: This changes `$LIST` while a foreach loop walks over it, which throws an error.
+note: Loop backwards with an index, use RemoveAll, or loop over a copy.
+rule:
+  kind: invocation_expression
+  any:
+    - pattern: $LIST.Remove($$$)
+    - pattern: $LIST.RemoveAt($$$)
+    - pattern: $LIST.Add($$$)
+    - pattern: $LIST.Clear()
+  inside:
+    stopBy: end
+    kind: foreach_statement
+    has: { field: right, pattern: $LIST }
+  not:
+    # The loop ends right after the change.
+    inside: { stopBy: { kind: foreach_statement }, not: { kind: foreach_statement }, precedes: { stopBy: end, any: [{ kind: break_statement }, { kind: return_statement }] } }
+metadata:
+  category: bug
+  bad:
+    - "class A { void Clean() { foreach (var e in enemies) { if (e.Dead) { enemies.Remove(e); } } } }"
+    - "class A { int Clean() { foreach (var e in enemies) { if (e.Dead) { enemies.Remove(e); } } return 1; } }"
+  good:
+    - "class A { void Clean() { foreach (var e in enemies.ToList()) { enemies.Remove(e); } } }"
+    - "class A { void Drop() { foreach (var e in enemies) { if (e.Dead) { enemies.Remove(e); break; } } } }"
+    - "class A { void Drop() { foreach (var e in enemies) { if (e.Near) { if (e.Hit()) { enemies.Remove(e); } break; } } } }"
+    - "class A { void Move() { foreach (var e in dead) { enemies.Remove(e); } } }"
+---
+id: csharp-soft-lock
+language: CSharp
+severity: error
+message: This early return leaves the game paused, locked or without input, because the line that restores it is skipped.
+note: Restore the value before this return, or put the restore in a finally block.
+rule:
+  any: [{ kind: return_statement }, { kind: yield_statement, regex: ^yield\s+break }]
+  inside:
+    stopBy: end
+    kind: if_statement
+    any:
+      - all:
+          - follows: { stopBy: end, pattern: "$FLAG = false;" }
+          - precedes: { stopBy: end, pattern: "$FLAG = true;" }
+      - all:
+          - follows: { stopBy: end, pattern: "$FLAG = true;" }
+          - precedes: { stopBy: end, pattern: "$FLAG = false;" }
+      - all:
+          - follows: { stopBy: end, any: [{ pattern: "$FLAG = 0;" }, { pattern: "$FLAG = 0f;" }] }
+          - precedes: { stopBy: end, kind: expression_statement, has: { pattern: { context: '$FLAG = $NEW;', selector: assignment_expression } } }
+      - all:
+          - follows: { stopBy: end, pattern: "$FLAG.Disable();" }
+          - precedes: { stopBy: end, pattern: "$FLAG.Enable();" }
+    not: { has: { stopBy: end, any: [{ pattern: { context: '$FLAG = $NEW;', selector: assignment_expression } }, { pattern: $FLAG.Enable() }] } }
+constraints:
+  FLAG: { regex: '(?i)(timescale|input|control|paus|lock|busy|frozen|freeze|loading|transition|canmove|canact|interact|enabled|action)' }
+metadata:
+  category: bug
+  bad:
+    - "class A { void Open() { Time.timeScale = 0; if (menu == null) { return; } menu.Show(); Time.timeScale = 1; } }"
+    - "class A { IEnumerator Talk() { inputLocked = true; yield return Say(1); if (skipped) yield break; yield return Say(2); inputLocked = false; } }"
+    - "class A { void Cut() { controls.Player.Disable(); if (!ready) { return; } Play(); controls.Player.Enable(); } }"
+  good:
+    - "class A { void Open() { Time.timeScale = 0; if (menu == null) { Time.timeScale = 1; return; } menu.Show(); Time.timeScale = 1; } }"
+    - "class A { void Open() { if (menu == null) { return; } Time.timeScale = 0; menu.Show(); Time.timeScale = 1; } }"
+    - "class A { bool Check() { found = false; if (x) { return found; } found = true; return found; } }"
+---
+id: csharp-load-adds-again
+language: CSharp
+severity: warning
+message: Loading adds to `$LIST` without clearing it first, so loading twice gives everything twice.
+note: Clear the list before filling it, or build a new one.
+rule:
+  kind: invocation_expression
+  pattern: $LIST.Add($$$)
+  inside:
+    stopBy: end
+    any: [{ kind: foreach_statement }, { kind: for_statement }]
+    inside:
+      stopBy: end
+      kind: method_declaration
+      all:
+        - has: { field: name, regex: '^((Load|Restore)(Game|Save\w*|Data|Progress|State|Inventory|Items|Player\w*|Profile|World|Slot|Checkpoint|From\w*)?|ApplySave\w*|FromSave)$' }
+        # A method that gives something back usually fills a new object.
+        - has: { field: returns, regex: '^(void|bool|IEnumerator|(Uni)?Task)$' }
+      not:
+        has:
+          stopBy: end
+          any:
+            - { kind: invocation_expression, regex: '\.Clear\(\)$' }
+            - pattern: { context: '$LIST = $NEW;', selector: assignment_expression }
+            - { kind: variable_declarator, has: { field: name, pattern: $LIST } }
+metadata:
+  category: bug
+  bad:
+    - "class A { void LoadGame(Save save) { foreach (var item in save.items) { inventory.Add(item); } } }"
+  good:
+    - "class A { void LoadGame(Save save) { inventory.Clear(); foreach (var item in save.items) { inventory.Add(item); } } }"
+    - "class A { void LoadSounds(Pack pack) { foreach (var item in pack.items) { sounds.Add(item); } } }"
+    - "class A { static A Load(Save save) { var a = Make(); foreach (var item in save.items) { a.items.Add(item); } return a; } }"
+    - "class A { List<Item> LoadGame(Save save) { var all = new List<Item>(); foreach (var item in save.items) { all.Add(item); } return all; } }"

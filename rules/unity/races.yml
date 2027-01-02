@@ -1,0 +1,263 @@
+id: unity-await-then-use
+language: CSharp
+severity: warning
+message: After this await the object may already be destroyed, and this line then throws an error or changes the wrong scene.
+note: Check `if (this == null) return;` after the await, or pass destroyCancellationToken to it.
+utils:
+  waits: { kind: expression_statement, has: { stopBy: end, kind: await_expression } }
+  uses-itself:
+    kind: expression_statement
+    has:
+      stopBy: end
+      any:
+        - { kind: identifier, regex: '^(transform|gameObject)$', nthChild: 1, inside: { kind: member_access_expression } }
+        - { kind: invocation_expression, has: { field: function, regex: '^(GetComponent|StartCoroutine|Destroy|Instantiate)' } }
+    not: { matches: waits }
+    follows: { stopBy: end, matches: waits }
+rule:
+  matches: uses-itself
+  kind: expression_statement
+  # One check after the await is enough, so only the first line counts.
+  not: { follows: { stopBy: end, matches: uses-itself } }
+  inside:
+    stopBy: end
+    kind: method_declaration
+    not: { regex: '(?i)cancellation|\btoken\b|this\s*[!=]=\s*null|!\s*this\b|\(this\)|isActiveAndEnabled|this is null' }
+    inside: { stopBy: end, kind: class_declaration, has: { kind: base_list } }
+metadata:
+  category: race
+  bad:
+    - "class A : MonoBehaviour { async void Start() { await Task.Delay(1000); transform.position = home; } }"
+    - "class A : MonoBehaviour { async Task Die() { await Play(); Destroy(gameObject); } }"
+  good:
+    - "class A : MonoBehaviour { async void Start() { await Task.Delay(1000); if (this == null) return; transform.position = home; } }"
+    - "class A : MonoBehaviour { async void Start() { await Awaitable.WaitForSecondsAsync(1, destroyCancellationToken); transform.position = home; } }"
+    - "class A : MonoBehaviour { async void Start() { transform.position = home; await Task.Delay(1000); } }"
+---
+id: unity-yield-then-use-target
+language: CSharp
+severity: warning
+message: "`$TARGET` may have been destroyed while this coroutine waited."
+note: "Check `if ($TARGET == null) yield break;` after the wait."
+rule:
+  kind: expression_statement
+  has: { stopBy: end, kind: member_access_expression, has: { field: expression, kind: identifier, pattern: $TARGET } }
+  follows: { stopBy: end, kind: yield_statement, regex: WaitFor }
+  inside:
+    stopBy: end
+    kind: method_declaration
+    all:
+      - has: { field: returns, regex: IEnumerator }
+      - has:
+          field: parameters
+          has:
+            kind: parameter
+            all:
+              - has: { field: name, pattern: $TARGET }
+              - has: { field: type, regex: '^(GameObject|Transform|Collider\w*|Rigidbody\w*|[A-Z]\w*(Enemy|Player|Unit|Controller|Character|Health|Actor)|Enemy|Player|Unit|Character|Health)$' }
+      - not: { has: { stopBy: end, any: [{ pattern: $TARGET == null }, { pattern: $TARGET != null }, { pattern: "!$TARGET" }, { kind: if_statement, has: { field: condition, pattern: $TARGET } }] } }
+metadata:
+  category: race
+  bad:
+    - "class A { IEnumerator Burn(Enemy target) { yield return new WaitForSeconds(1f); target.Hit(5); } }"
+  good:
+    - "class A { IEnumerator Burn(Enemy target) { yield return new WaitForSeconds(1f); if (target == null) yield break; target.Hit(5); } }"
+    - "class A { IEnumerator Burn(float amount) { yield return new WaitForSeconds(1f); amount.ToString(); } }"
+---
+id: unity-api-off-main-thread
+language: CSharp
+severity: error
+message: Unity objects only work on the main thread. Here they are used on another one, which throws an error or crashes.
+note: Do only plain calculations on the thread, and use the result after an await, or back in Update.
+rule:
+  any:
+    - { kind: identifier, regex: '^(transform|gameObject)$' }
+    - { kind: invocation_expression, has: { field: function, regex: '^(GetComponent\w*|Instantiate|Destroy|FindObject\w*|GameObject\.Find\w*|Resources\.\w+|Object\.\w+|SceneManager\.\w+|PlayerPrefs\.\w+|Physics2?D?\.\w+)(<.*>)?$' } }
+    - { kind: member_access_expression, regex: '^Time\.(time|deltaTime|frameCount)$' }
+    - { kind: invocation_expression, has: { field: function, regex: '\.SetActive$' } }
+  inside:
+    stopBy: end
+    any: [{ kind: lambda_expression }, { kind: anonymous_method_expression }]
+    inside:
+      kind: argument
+      inside:
+        kind: argument_list
+        inside:
+          any:
+            - { kind: invocation_expression, has: { field: function, regex: '(^|\.)(Task\.Run|Task\.Factory\.StartNew|ThreadPool\.QueueUserWorkItem|Parallel\.(For|ForEach)|UniTask\.RunOnThreadPool)$' } }
+            - { kind: object_creation_expression, has: { field: type, regex: '^(System\.Threading\.)?Thread$' } }
+  not:
+    inside:
+      stopBy: { kind: method_declaration }
+      kind: invocation_expression
+      has: { field: function, regex: '(?i)(enqueue|dispatch\w*|post|mainthread\w*)$' }
+metadata:
+  category: race
+  bad:
+    - "class A { void Start() { Task.Run(() => { var path = Find(transform.position); }); } }"
+    - "class A { void Start() { new Thread(() => { Instantiate(tree); }).Start(); } }"
+    - "class A { void Start() { new Thread(() => { menu.SetActive(false); }).Start(); } }"
+  good:
+    - "class A { void Start() { var from = transform.position; Task.Run(() => Find(from)); } }"
+    - "class A { void Start() { Task.Run(() => { var p = Work(); main.Enqueue(() => Instantiate(p)); }); } }"
+---
+id: unity-job-never-completed
+language: CSharp
+severity: error
+message: This job is scheduled but nothing waits for it, so its data can be read or freed while it still runs.
+note: Keep the JobHandle and call Complete() before you use the data, and in OnDestroy.
+rule:
+  any:
+    - kind: expression_statement
+      has: { kind: invocation_expression, has: { field: function, regex: '\.Schedule(Parallel|ByRef)?$', not: { regex: '(?i)system\.\w+$' } } }
+    - kind: variable_declarator
+      all:
+        - has: { kind: invocation_expression, has: { field: function, regex: '\.Schedule(Parallel|ByRef)?$' } }
+        - has: { field: name, pattern: $HANDLE }
+        - not:
+            inside:
+              stopBy: end
+              kind: method_declaration
+              has:
+                stopBy: end
+                kind: identifier
+                pattern: $HANDLE
+                not: { inside: { kind: variable_declarator, field: name } }
+    - kind: assignment_expression
+      all:
+        - has: { field: right, kind: invocation_expression, has: { field: function, regex: '\.Schedule(Parallel|ByRef)?$' } }
+        - has: { field: left, pattern: $HANDLE, regex: '^\w+$' }
+        - not: { has: { field: left, regex: ^Dependency$ } }
+        - not: { inside: { stopBy: end, kind: method_declaration, has: { stopBy: end, any: [{ kind: parameter, has: { field: name, pattern: $HANDLE } }, { kind: return_statement, has: { pattern: $HANDLE } }] } } }
+        - not: { inside: { stopBy: end, kind: class_declaration, has: { stopBy: end, any: [{ pattern: $HANDLE.Complete() }, { kind: argument, has: { stopBy: end, pattern: $HANDLE } }] } } }
+  not: { inside: { stopBy: end, any: [{ kind: class_declaration }, { kind: struct_declaration }], has: { kind: base_list, regex: '\b(SystemBase|ISystem|ComponentSystem)\b' } } }
+metadata:
+  category: race
+  bad:
+    - "class A { void Update() { var handle = job.Schedule(100, 8); } }"
+    - "class A { void Update() { job.Schedule(); } }"
+    - "class A { JobHandle handle; void Update() { handle = job.Schedule(); } }"
+  good:
+    - "class A { void Update() { var handle = job.Schedule(100, 8); handle.Complete(); } }"
+    - "class A { JobHandle handle; void Update() { handle = job.Schedule(); } void LateUpdate() { handle.Complete(); } }"
+    - "class A : SystemBase { protected override void OnUpdate() { new MoveJob().Schedule(); } }"
+    - "class A { void Update() { moveSystem.Schedule(); } }"
+    - "class A { JobHandle Run(JobHandle dep) { dep = job.Schedule(dep); return dep; } }"
+---
+id: unity-static-state
+language: CSharp
+severity: info
+message: "`$NAME` is static, so it keeps its value when the scene reloads or play mode starts again."
+note: Reset it in a method with [RuntimeInitializeOnLoadMethod(RuntimeInitializeLoadType.SubsystemRegistration)], or keep it in an object of the scene.
+rule:
+  kind: field_declaration
+  all:
+    - has: { kind: modifier, regex: ^static$ }
+    - not: { has: { kind: modifier, regex: '^(readonly|const)$' } }
+    - not: { has: { kind: attribute_list } }
+    - has:
+        kind: variable_declaration
+        all:
+          - has: { field: type, regex: '^(int|float|double|long|bool|string|(List|Dictionary|HashSet|Queue|Stack)<.*>|GameObject|Transform)$' }
+          - has: { kind: variable_declarator, has: { field: name, pattern: $NAME, not: { regex: '^k[A-Z]' } } }
+  inside:
+    stopBy: end
+    kind: class_declaration
+    all:
+      - has: { kind: base_list, regex: '(Behaviour|Behavior|Manager|Controller|Singleton<.*>)\b' }
+      - not: { has: { stopBy: end, kind: attribute, regex: RuntimeInitializeOnLoadMethod } }
+metadata:
+  category: race
+  bad:
+    - "class A : MonoBehaviour { public static int score = 0; }"
+  good:
+    - "class A : MonoBehaviour { static readonly int Speed = Animator.StringToHash(\"Speed\"); public static A Instance; }"
+    - "class A : MonoBehaviour { static string kAxis = \"Mouse X\"; }"
+    - "class A : MonoBehaviour { static int score; [RuntimeInitializeOnLoadMethod] static void Reset() { score = 0; } }"
+---
+id: unity-load-scene-then-use
+language: CSharp
+severity: error
+message: LoadScene finishes in the next frame, so this line still looks in the old scene.
+note: Do this in a SceneManager.sceneLoaded handler, or after `yield return SceneManager.LoadSceneAsync(..)`.
+rule:
+  any: [{ kind: expression_statement }, { kind: local_declaration_statement }]
+  has: { stopBy: end, kind: invocation_expression, has: { field: function, regex: '^(GameObject\.Find\w*|FindObject\w*|FindFirstObject\w*|FindAnyObject\w*|Object\.Find\w*|Instantiate|SceneManager\.GetActiveScene)(<.*>)?$' } }
+  follows:
+    stopBy: end
+    kind: expression_statement
+    has: { kind: invocation_expression, has: { field: function, regex: '^SceneManager\.LoadScene(Async)?$' } }
+  not: { follows: { stopBy: end, kind: yield_statement } }
+metadata:
+  category: race
+  bad:
+    - "class A { void Go() { SceneManager.LoadScene(\"Town\"); var door = GameObject.Find(\"Door\"); } }"
+  good:
+    - "class A { void Go() { var door = GameObject.Find(\"Door\"); SceneManager.LoadScene(\"Town\"); } }"
+    - "class A { IEnumerator Go() { yield return SceneManager.LoadSceneAsync(\"Town\"); var door = GameObject.Find(\"Door\"); } }"
+---
+id: unity-read-before-loaded
+language: CSharp
+severity: error
+message: "`$LOAD` has only just started, so its result is still empty here."
+note: Yield or await it first, or use its Completed event.
+rule:
+  kind: member_access_expression
+  all:
+    - has: { field: expression, pattern: $LOAD }
+    - has: { field: name, regex: '^(Result|asset|assetBundle|downloadHandler)$' }
+  inside:
+    stopBy: end
+    kind: method_declaration
+    all:
+      - has:
+          stopBy: end
+          any:
+            - kind: variable_declarator
+              all:
+                - has: { field: name, pattern: $LOAD }
+                - has: { kind: invocation_expression, has: { field: function, regex: '(LoadAssetAsync|InstantiateAsync|LoadAsync|LoadFromFileAsync)(<.*>)?$' } }
+            - { kind: expression_statement, has: { pattern: $LOAD.SendWebRequest() } }
+      - not:
+          has:
+            stopBy: end
+            any:
+              - { kind: yield_statement, has: { stopBy: end, pattern: $LOAD } }
+              - { kind: await_expression, has: { stopBy: end, pattern: $LOAD } }
+              - pattern: $LOAD.WaitForCompletion()
+              - pattern: $LOAD.IsDone
+              - pattern: $LOAD.isDone
+              - { kind: assignment_expression, regex: '\.[Cc]ompleted\s*\+=', has: { stopBy: end, pattern: $LOAD } }
+metadata:
+  category: race
+  bad:
+    - "class A { void Go() { var load = Addressables.LoadAssetAsync<GameObject>(key); Instantiate(load.Result); } }"
+    - "class A { void Go() { var web = UnityWebRequest.Get(url); web.SendWebRequest(); Show(web.downloadHandler.text); } }"
+  good:
+    - "class A { async Task Go() { var load = Addressables.LoadAssetAsync<GameObject>(key); await load.Task; Instantiate(load.Result); } }"
+    - "class A { IEnumerator Go() { var web = UnityWebRequest.Get(url); yield return web.SendWebRequest(); Show(web.downloadHandler.text); } }"
+---
+id: unity-server-trusts-client
+language: CSharp
+severity: error
+message: The server adds an amount the client sent, without checking it, so a changed client can send any number.
+note: Send only what the player wants to do, and let the server work out and check the amount.
+rule:
+  kind: assignment_expression
+  any: [{ pattern: { context: '$VALUE += $AMOUNT;', selector: assignment_expression } }, { pattern: { context: '$VALUE -= $AMOUNT;', selector: assignment_expression } }, { pattern: { context: '$VALUE = $AMOUNT;', selector: assignment_expression } }]
+  inside:
+    stopBy: end
+    kind: method_declaration
+    all:
+      - has: { kind: attribute_list, regex: '\b(Command|ServerRpc|SendTo\.Server|RpcSources\.InputAuthority)\b' }
+      - has: { field: parameters, has: { kind: parameter, all: [{ has: { field: name, pattern: $AMOUNT } }, { has: { field: type, regex: '^(int|float|long|double|uint|ulong)$' } }] } }
+      - not: { has: { stopBy: end, kind: if_statement, has: { field: condition, has: { stopBy: end, pattern: $AMOUNT } } } }
+      - not: { has: { stopBy: end, kind: assignment_expression, regex: '(?i)clamp' } }
+metadata:
+  category: race
+  bad:
+    - "class A : NetworkBehaviour { [Command] void CmdAddGold(int amount) { gold += amount; } }"
+    - "class A : NetworkBehaviour { [ServerRpc] void SetHealthServerRpc(int value) { health.Value = value; } }"
+  good:
+    - "class A : NetworkBehaviour { [Command] void CmdAddGold(int amount) { if (amount < 0 || amount > 10) return; gold += amount; } }"
+    - "class A : NetworkBehaviour { void AddGold(int amount) { gold += amount; } }"

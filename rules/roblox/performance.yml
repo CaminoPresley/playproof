@@ -1,0 +1,41 @@
+id: roblox-search-every-frame
+language: Lua
+severity: warning
+message: This searches many objects every frame.
+note: Keep a list and update it with ChildAdded and ChildRemoved, or use CollectionService signals.
+rule: { kind: function_call, has: { field: name, regex: ':(GetDescendants|GetChildren|FindFirstChild|FindFirstDescendant)$' }, any: [{ regex: ':(GetDescendants|FindFirstDescendant)\(' }, { regex: '^(workspace|game|Workspace)\b.*:GetChildren\(' }, { regex: ':FindFirstChild\(.*,\s*true\)$' }] }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "RunService.Heartbeat:Connect(function(dt) for _, e in workspace:GetDescendants() do step(e, dt) end end)"
+  good:
+    - "local parts = workspace:GetDescendants() RunService.Heartbeat:Connect(function(dt) for _, e in parts do step(e, dt) end end)"
+---
+id: roblox-make-every-frame
+language: Lua
+severity: error
+message: This makes a new object every single frame.
+note: Reuse objects, or make them on a timer.
+rule: { kind: function_call, has: { field: name, regex: '^Instance\.new$|:Clone$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "RunService.Heartbeat:Connect(function(dt) local smoke = Instance.new(\"Part\") smoke.Parent = workspace end)"
+  good:
+    - "RunService.Heartbeat:Connect(function(dt) wait += dt if wait > 1 then wait = 0 local smoke = Instance.new(\"Part\") end end)"
+---
+id: roblox-remote-every-frame
+language: Lua
+severity: warning
+message: This sends a network message every frame, which adds lag for everyone and can be dropped.
+note: Send about 10 to 20 times per second, only when something changed, or use an UnreliableRemoteEvent.
+rule: { kind: function_call, has: { field: name, regex: ':(FireServer|FireClient|FireAllClients|InvokeServer)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "RunService.RenderStepped:Connect(function() remote:FireServer(mouse.Hit) end)"
+  good:
+    - "RunService.RenderStepped:Connect(function(dt) timer += dt if timer < 0.1 then return end timer = 0 remote:FireServer(mouse.Hit) end)"

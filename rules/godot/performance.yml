@@ -1,0 +1,112 @@
+id: godot-search-every-frame
+language: GDScript
+severity: warning
+message: This searches the scene tree every frame.
+note: Keep the result in an @onready variable, or update a list when nodes come and go.
+rule:
+  any:
+    - { kind: attribute_call, has: { nthChild: 1, regex: '^(get_nodes_in_group|get_first_node_in_group|find_child|find_children)$' } }
+    - { kind: call, has: { nthChild: 1, regex: '^(find_child|find_children)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - |
+      func _process(_delta):
+      	var enemies = get_tree().get_nodes_in_group("enemies")
+  good:
+    - |
+      func _ready():
+      	enemies = get_tree().get_nodes_in_group("enemies")
+    - |
+      func _process(_delta):
+      	if target == null:
+      		target = get_tree().get_first_node_in_group("player")
+---
+id: godot-load-every-frame
+language: GDScript
+severity: error
+message: This loads a file in code that runs every frame.
+note: Use preload, or load it once and keep it in a variable.
+rule:
+  any:
+    - { kind: call, has: { nthChild: 1, regex: ^load$ } }
+    - { kind: attribute, regex: '^(ResourceLoader\.load|FileAccess\.open|ResourceSaver\.save)\(' }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - |
+      func _process(_delta):
+      	$Icon.texture = load("res://icons/%s.png" % item)
+  good:
+    - |
+      const ICON = preload("res://icon.png")
+      func _process(_delta):
+      	$Icon.texture = ICON
+---
+id: godot-spawn-every-frame
+language: GDScript
+severity: error
+message: This makes a new node every single frame.
+note: Spawn on a Timer or an event, and reuse nodes.
+rule:
+  any:
+    - { kind: attribute_call, has: { nthChild: 1, regex: ^instantiate$ } }
+    - { kind: call, has: { nthChild: 1, regex: ^create_tween$ } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - |
+      func _process(_delta):
+      	var smoke = SMOKE.instantiate()
+      	add_child(smoke)
+  good:
+    - |
+      func _process(delta):
+      	wait -= delta
+      	if wait <= 0:
+      		wait = 1.0
+      		add_child(SMOKE.instantiate())
+---
+id: godot-print-every-frame
+language: GDScript
+severity: info
+message: Printing every frame is slow.
+note: Remove it, or print only when something changes.
+rule: { kind: call, has: { nthChild: 1, regex: '^(print|prints|printt|print_rich|print_debug|push_warning)$' } }
+metadata:
+  category: performance
+  scope: always
+  bad:
+    - |
+      func _physics_process(_delta):
+      	print(velocity)
+  good:
+    - |
+      func _ready():
+      	print("ready")
+---
+id: godot-wait-in-frame
+language: GDScript
+severity: error
+message: This stops the whole game while it waits.
+note: Use a Timer, or await in a function that does not run every frame.
+rule:
+  any:
+    - { kind: attribute, regex: '^OS\.(delay_msec|delay_usec|execute)\(' }
+    - { kind: attribute, regex: '^ResourceLoader\.load_threaded_get\(', not: { inside: { stopBy: end, kind: function_definition, regex: load_threaded_get_status } } }
+metadata:
+  category: performance
+  scope: often
+  bad:
+    - |
+      func _process(_delta):
+      	if hit:
+      		OS.delay_msec(50)
+  good:
+    - |
+      func _process(_delta):
+      	if ResourceLoader.load_threaded_get_status(path) == ResourceLoader.THREAD_LOAD_LOADED:
+      		scene = ResourceLoader.load_threaded_get(path)

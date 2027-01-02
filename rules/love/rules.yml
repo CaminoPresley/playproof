@@ -1,0 +1,61 @@
+id: love-make-every-frame
+language: Lua
+severity: error
+message: This makes or loads a resource every frame, which is slow and fills memory.
+note: Make it once in love.load and keep it.
+rule: { kind: function_call, has: { field: name, regex: '^love\.(graphics\.(newImage|newFont|setNewFont|newCanvas|newShader|newSpriteBatch|newQuad|newMesh|newParticleSystem|newText)|audio\.newSource|image\.newImageData|filesystem\.(load|read|write))$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "function love.draw() love.graphics.setFont(love.graphics.newFont(20)) end"
+    - "function Player:draw() love.graphics.draw(love.graphics.newImage('hero.png'), self.x, self.y) end"
+  good:
+    - "function love.load() font = love.graphics.newFont(20) end function love.draw() love.graphics.setFont(font) end"
+---
+id: love-frame-rate-movement
+language: Lua
+severity: warning
+message: This moves the same distance every frame, so the game runs faster on a faster computer.
+note: Multiply by dt.
+rule:
+  kind: assignment_statement
+  all:
+    - has: { kind: variable_list, has: { nthChild: 1, pattern: $P } }
+    - has: { kind: expression_list, has: { kind: binary_expression, regex: '[-+]', has: { nthChild: 1, pattern: $P } } }
+  any:
+    # Only a fixed number, so time cannot be in it, even when the function uses time elsewhere.
+    - regex: '\.\w+\s*[+-]\s*[\d.]+$'
+    - inside:
+        stopBy: end
+        kind: function_declaration
+        not: { has: { field: body, has: { stopBy: end, kind: identifier, regex: '^(dt|delta|deltaTime|d)$' } } }
+  # Placing text or a row of things, not moving one.
+  not: { any: [{ regex: '(?i)(width|height|spacing|font|offset|padding|[+-]\s*[wh]$)' }, { inside: { stopBy: end, kind: for_statement }, regex: '^\w+\s*=' }] }
+constraints:
+  P: { regex: '(?i)(^|[._])(x|y|px|py|pos|posx|posy|angle|rotation|rot)$' }
+metadata:
+  category: bug
+  scope: render
+  bad:
+    - "function love.update(dt) player.x = player.x + speed end"
+    - "function love.update(dt) wait = wait - dt star.y = star.y + 2 end"
+    - "function Ball:update() self.y = self.y - self.vy end"
+  good:
+    - "function love.update(dt) player.x = player.x + speed * dt end"
+    - "function Text:update() local x = 0 for _, c in ipairs(self.letters) do c.x = x x = x + c.size end end"
+    - "function love.keypressed(key) player.x = player.x + 32 end"
+---
+id: love-sleep-in-frame
+language: Lua
+severity: warning
+message: This stops the whole game while it waits.
+note: Count down a timer with dt instead.
+rule: { kind: function_call, has: { field: name, regex: '^love\.timer\.sleep$|:demand$' } }
+metadata:
+  category: performance
+  scope: often
+  bad:
+    - "function love.update(dt) if hit then love.timer.sleep(0.05) end end"
+  good:
+    - "function love.run() love.timer.sleep(0.001) end"

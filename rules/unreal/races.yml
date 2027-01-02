@@ -1,0 +1,83 @@
+id: unreal-world-off-game-thread
+language: Cpp
+severity: error
+message: Actors and the world only work on the game thread. Here they are used on another one, which crashes sooner or later.
+note: Do only plain calculations here, and go back with AsyncTask(ENamedThreads::GameThread, ..).
+rule:
+  kind: call_expression
+  has: { field: function, regex: '(^|->|\.|::)(SpawnActor\w*|GetWorld|SetActor\w+|AddActor\w+|Destroy|DestroyActor|NewObject|GetAllActors\w+|LoadObject|ApplyDamage|SetText|PlaySound\w*)(<.*>)?$' }
+  inside:
+    stopBy: end
+    kind: lambda_expression
+    inside:
+      stopBy: end
+      kind: call_expression
+      any:
+        - regex: '^AsyncTask\(\s*ENamedThreads::Any'
+        - regex: '^Async(Thread|Pool)?(<.*>)?\(\s*(EAsyncExecution::(Thread|ThreadPool|TaskGraph|LargeThreadPool)\b|\*?G\w*ThreadPool|\[)'
+        - regex: '^(UE::Tasks::Launch|ParallelFor)\('
+  not:
+    inside:
+      stopBy: end
+      kind: lambda_expression
+      inside: { stopBy: { kind: lambda_expression }, kind: call_expression, regex: '^(AsyncTask|ExecuteOnGameThread|Async)\(\s*(ENamedThreads::GameThread|TEXT|EAsyncExecution::TaskGraphMainThread)' }
+metadata:
+  category: race
+  bad:
+    - "void AHero::Go() { AsyncTask(ENamedThreads::AnyBackgroundThreadNormalTask, [this]() { GetWorld()->SpawnActor<AFoe>(FoeClass); }); }"
+  good:
+    - "void AHero::Go() { AsyncTask(ENamedThreads::AnyThread, [this, Weak]() { auto Path = Find(); AsyncTask(ENamedThreads::GameThread, [Weak]() { Weak->SetActorLocation(X); }); }); }"
+    - "void AHero::Go() { GetWorld()->SpawnActor<AFoe>(FoeClass); }"
+---
+id: unreal-async-keeps-this
+language: Cpp
+severity: warning
+message: This lambda runs later and uses `this`, but the object can be destroyed before that.
+note: Capture a TWeakObjectPtr to this, and check it inside the lambda.
+rule:
+  kind: lambda_expression
+  has: { field: captures, regex: '\bthis\b|^\[\s*[&=]' }
+  not: { regex: '(?i)weak|IsValid\(\s*this' }
+  inside:
+    kind: argument_list
+    inside:
+      kind: call_expression
+      any:
+        - { has: { field: function, regex: '^(AsyncTask|Async|AsyncThread|AsyncPool|UE::Tasks::Launch)(<.*>)?$' } }
+        - { has: { field: function, regex: '(OnProcessRequestComplete\(\)\.BindLambda|RequestAsyncLoad|SetTimerForNextTick)$' } }
+metadata:
+  category: race
+  bad:
+    - "void AHero::Go() { AsyncTask(ENamedThreads::AnyThread, [this]() { Health = Count(); }); }"
+    - "void AHero::Ask() { Request->OnProcessRequestComplete().BindLambda([this](auto R, auto S, bool Ok) { Gold = 5; }); }"
+  good:
+    - "void AHero::Go() { TWeakObjectPtr<AHero> Weak(this); AsyncTask(ENamedThreads::GameThread, [Weak]() { if (Weak.IsValid()) { Weak->Health = 1; } }); }"
+    - "void AHero::Sort() { Items.Sort([this](auto& A, auto& B) { return A.Price < B.Price; }); }"
+---
+id: unreal-server-trusts-client
+language: Cpp
+severity: error
+message: The server uses an amount the client sent, without checking it, so a changed client can send any number.
+note: Send only what the player wants to do, and let the server work out the amount. Or check it here.
+rule:
+  any: [{ pattern: { context: '$VALUE += $AMOUNT;', selector: assignment_expression } }, { pattern: { context: '$VALUE -= $AMOUNT;', selector: assignment_expression } }, { pattern: { context: '$VALUE = $AMOUNT;', selector: assignment_expression } }]
+  kind: assignment_expression
+  inside:
+    stopBy: end
+    kind: function_definition
+    all:
+      - has: { field: declarator, regex: '::Server\w*_Implementation\(' }
+      - has:
+          field: declarator
+          has:
+            stopBy: end
+            kind: parameter_declaration
+            all: [{ has: { field: declarator, pattern: $AMOUNT } }, { has: { field: type, regex: '^(float|double|u?int(8|16|32|64)?)$' } }]
+      - not: { has: { stopBy: end, kind: if_statement, has: { field: condition, regex: '\w' } } }
+metadata:
+  category: race
+  bad:
+    - "void AHero::ServerAddGold_Implementation(int32 Amount) { Gold += Amount; }"
+  good:
+    - "void AHero::ServerAddGold_Implementation(int32 Amount) { if (Amount > MaxGift) { return; } Gold += Amount; }"
+    - "void AHero::AddGold(int32 Amount) { Gold += Amount; }"

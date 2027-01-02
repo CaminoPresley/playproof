@@ -1,9 +1,9 @@
 name: CI
 
+# On main, the release workflow calls this, and publishes only what passed.
 on:
-  push:
-    branches: [main]
   pull_request:
+  workflow_call:
 
 permissions:
   contents: read
@@ -29,6 +29,38 @@ jobs:
         with:
           cache-on-failure: true
       - uses: astral-sh/setup-uv@v6
+      - name: Helpers for the network limit (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq passt iproute2
+          sudo modprobe sch_netem || echo "no netem in this kernel"
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked --no-fail-fast
+      - name: Show what the limits did, and what was skipped
+        run: cargo test --locked --test throttle --test throttle_cli -- --nocapture
+      # Limits that need administrator rights. These machines are thrown away afterwards, so they may be changed.
+      - name: Test the network limit (macOS)
+        if: runner.os == 'macOS'
+        env:
+          PLAYPROOF_SYSTEM_TESTS: 1
+          CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: sudo -E
+        run: cargo test --locked --test macos_throttle -- --nocapture
+
+  # The tools playproof measures and slows games with, on real games. Needs administrator rights and a game window.
+  real-tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked
+      - run: bash .github/real-tools.sh

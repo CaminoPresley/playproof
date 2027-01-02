@@ -1,0 +1,16 @@
+{
+  "engine": "roblox",
+  "problems": [
+    {"file": "src/client/Camera.client.luau", "line": 4, "category": "race", "rule": "roblox-character-not-loaded", "problem": "The character may not be there yet"},
+    {"file": "src/client/Camera.client.luau", "line": 10, "category": "bug", "rule": "roblox-frame-rate-movement", "problem": "Moves further with more frames"},
+    {"file": "src/client/Camera.client.luau", "line": 11, "category": "performance", "rule": "roblox-remote-every-frame", "problem": "A network message each frame"},
+    {"file": "src/client/Camera.client.luau", "line": 16, "category": "bug", "rule": "roblox-connection-never-removed", "problem": "One more function runs each frame after each respawn"},
+    {"file": "src/client/Camera.client.luau", "line": 23, "category": "bug", "rule": null, "problem": "The menu closes at once"},
+    {"file": "src/server/Data.server.luau", "line": 12, "category": "bug", "rule": "roblox-data-store-without-pcall", "problem": "A failed call stops the script"},
+    {"file": "src/server/Data.server.luau", "line": 17, "category": "race", "rule": "roblox-missed-first-players", "problem": "Players already here are missed"},
+    {"file": "src/server/Orchard.server.luau", "line": 10, "category": "race", "rule": "roblox-server-trusts-client", "problem": "Trusts an amount from the client"},
+    {"file": "src/server/Orchard.server.luau", "line": 21, "category": "race", "rule": "roblox-check-then-spend", "problem": "Coins are checked before the wait and taken after it"},
+    {"file": "src/server/Orchard.server.luau", "line": 38, "category": "bug", "rule": "roblox-touched-counts-twice", "problem": "One touch counts many times"},
+    {"file": "src/server/Orchard.server.luau", "line": 43, "category": "performance", "rule": "roblox-search-every-frame", "problem": "Walks the whole world each frame"}
+  ]
+}

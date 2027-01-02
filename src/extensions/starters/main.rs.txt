@@ -1,0 +1,57 @@
+//! A playproof extension. playproof starts it, sends one JSON request and reads one JSON reply.
+//! Only the reply may go to stdout. Print anything else with `eprintln!`.
+use serde_json::{Value, json};
+use std::path::Path;
+
+const SOURCE_FILES: [&str; 12] = ["cs", "cpp", "h", "gd", "rs", "lua", "luau", "js", "ts", "gml", "py", "java"];
+const SKIPPED_FOLDERS: [&str; 6] = ["node_modules", "target", "Library", "obj", "bin", "build"];
+
+fn main() -> Result<(), Box<dyn std::error::Error>> {
+    // {"api":1, "action":"scan", "project":{"root":"/path/to/game","engine":"unity"}, "args":[]}
+    let request: Value = serde_json::from_reader(std::io::stdin())?;
+    let root = Path::new(request["project"]["root"].as_str().ok_or("no project")?);
+    let reply = match request["action"].as_str() {
+        Some("scan") => {
+            let mut findings = vec![];
+            scan(root, root, &mut findings);
+            json!({ "findings": findings })
+        }
+        // `playproof ext run NAME one two` arrives here with args ["one", "two"].
+        Some("command") => json!({ "output": format!("NAME got {} for {}", request["args"], root.display()) }),
+        other => return Err(format!("unknown action {other:?}").into()),
+    };
+    println!("{reply}");
+    Ok(())
+}
+
+fn scan(root: &Path, folder: &Path, findings: &mut Vec<Value>) {
+    let Ok(entries) = std::fs::read_dir(folder) else { return };
+    for entry in entries.flatten() {
+        let (path, name) = (entry.path(), entry.file_name().to_string_lossy().into_owned());
+        // `file_type` does not follow links, so a link cannot send us in circles.
+        let Ok(kind) = entry.file_type() else { continue };
+        if kind.is_dir() && !name.starts_with('.') && !SKIPPED_FOLDERS.contains(&name.as_str()) {
+            scan(root, &path, findings);
+        }
+        let source = path.extension().and_then(|it| it.to_str()).is_some_and(|it| SOURCE_FILES.contains(&it));
+        if !kind.is_file() || !source {
+            continue;
+        }
+        let Ok(bytes) = std::fs::read(&path) else { continue };
+        for (index, line) in String::from_utf8_lossy(&bytes).lines().enumerate() {
+            if let Some(column) = line.find("FIXME") {
+                findings.push(json!({
+                    "rule": "NAME-fixme",
+                    "category": "bug",     // race, bug or performance
+                    "severity": "low",     // low, medium or high
+                    "message": "A FIXME note was left in the code.",
+                    "help": "Fix what the note describes, then delete it.",
+                    "file": path.strip_prefix(root).unwrap_or(&path).to_string_lossy(),
+                    "line": index + 1,
+                    "column": line[..column].chars().count() + 1,
+                    "snippet": line.trim(),
+                }));
+            }
+        }
+    }
+}

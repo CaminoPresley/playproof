@@ -1,0 +1,177 @@
+id: web-draw-before-loaded
+language: JavaScript
+severity: error
+message: The image is still loading here, so nothing is drawn.
+note: "Draw it in `$IMAGE.onload`, or after `await $IMAGE.decode()`."
+rule:
+  kind: call_expression
+  all:
+    - has: { field: function, regex: '\.drawImage$' }
+    - has: { field: arguments, has: { nthChild: 1, pattern: $IMAGE } }
+  inside:
+    stopBy: end
+    kind: statement_block
+    all:
+      - has: { kind: lexical_declaration, has: { kind: variable_declarator, all: [{ has: { field: name, pattern: $IMAGE } }, { has: { field: value, regex: ^new Image\( } }] } }
+      - not: { has: { stopBy: end, kind: member_expression, regex: '\.(onload|decode|addEventListener)$', has: { field: object, pattern: $IMAGE } } }
+metadata:
+  category: race
+  bad:
+    - "function show(ctx) { const hero = new Image(); hero.src = 'hero.png'; ctx.drawImage(hero, 0, 0); }"
+  good:
+    - "function show(ctx) { const hero = new Image(); hero.onload = () => { ctx.drawImage(hero, 0, 0); }; hero.src = 'hero.png'; }"
+    - "function show(ctx) { ctx.drawImage(hero, 0, 0); }"
+---
+id: web-listener-never-removed
+language: JavaScript
+severity: warning
+message: This listener is added each time the function runs and never removed, so old ones keep reacting.
+note: Remove it when the scene ends, or pass an AbortController signal.
+rule:
+  kind: call_expression
+  has: { field: function, regex: '^(window|document|document\.body|globalThis)\.addEventListener$' }
+  not:
+    any:
+      - regex: '\b(once|signal)\b'
+      - inside: { stopBy: end, kind: program, regex: '\.removeEventListener\(|AbortController' }
+  inside:
+    stopBy: end
+    kind: method_definition
+    has: { field: name, regex: '^(create|init|start|enter|mount|onEnter|onStart|show|open|spawn|reset|restart|load|setup)([A-Z]\w*)?$' }
+metadata:
+  category: bug
+  bad:
+    - "class Play extends Phaser.Scene { create() { window.addEventListener('blur', () => this.pause()); } }"
+  good:
+    - "window.addEventListener('blur', pause);"
+    - "class Play extends Phaser.Scene { create() { window.addEventListener('blur', this.pause); this.events.once('shutdown', () => window.removeEventListener('blur', this.pause)); } }"
+---
+id: web-frame-rate-movement
+language: JavaScript
+severity: warning
+message: This moves the same distance every frame, so the game runs faster on a screen with more frames per second.
+note: Multiply by the time since the last frame.
+rule:
+  kind: augmented_assignment_expression
+  all:
+    - has: { field: left, regex: '(?i)(^|\.)(x|y|z|angle|rotation|tileposition[xy])$' }
+    - has: { field: operator, regex: '^[+-]=$' }
+  any:
+    # Only a fixed number, so time cannot be in it, even when the function uses time elsewhere.
+    - regex: '\.[\w.]+\s*[+-]=\s*[\d.]+$'
+    - inside:
+        stopBy: end
+        any: [{ kind: method_definition }, { kind: function_declaration }, { kind: arrow_function }, { kind: function_expression }]
+        not:
+          any:
+            - has: { field: body, has: { stopBy: end, kind: identifier, regex: '(?i)^(dt|delta\w*|elapsed\w*|\w*dt|step|frametime)$' } }
+            - inside: { stopBy: end, any: [{ kind: method_definition }, { kind: function_declaration }, { kind: arrow_function }], has: { field: body, has: { stopBy: end, kind: identifier, regex: '(?i)^(dt|delta\w*|elapsed\w*|\w*dt)$' } } }
+metadata:
+  category: bug
+  scope: render
+  bad:
+    - "function loop() { player.x += 4; draw(); requestAnimationFrame(loop); }"
+    - "class Play extends Phaser.Scene { update(time, delta) { this.ship.y -= 3; } }"
+    - "function loop() { const dt = clock.getDelta(); ship.z -= dt; ship.rotation.y += 0.01; requestAnimationFrame(loop); }"
+  good:
+    - "function loop(now) { const dt = now - last; last = now; player.x += 0.2 * dt; requestAnimationFrame(loop); }"
+    - "class Play extends Phaser.Scene { update(time, delta) { if (Phaser.Input.Keyboard.JustDown(this.up)) { this.ship.y -= 32; } } }"
+---
+id: web-timer-game-loop
+language: JavaScript
+severity: warning
+message: setInterval does not follow the screen, so the game stutters, and several steps can pile up.
+note: Use requestAnimationFrame and measure the time between frames.
+rule:
+  kind: call_expression
+  all:
+    - has: { field: function, regex: '^(window\.)?setInterval$' }
+    - has: { field: arguments, regex: '1000\s*/\s*\w+\s*\)$|,\s*(16|17|33)(\.\d+)?\s*\)$' }
+metadata:
+  category: performance
+  bad: ["setInterval(update, 1000 / 60);"]
+  good: ["setInterval(saveGame, 60000); requestAnimationFrame(update);"]
+---
+id: web-load-every-frame
+language: JavaScript
+severity: error
+message: This loads or makes a big object every frame.
+note: Make it once before the game loop and keep it.
+rule:
+  any:
+    - { kind: new_expression, has: { field: constructor, regex: '^(Image|Audio|AudioContext|THREE\.\w*(Geometry|Material|Texture|TextureLoader|Loader|RenderTarget)|\w+(Geometry|Material|TextureLoader|GLTFLoader))$' } }
+    - { kind: call_expression, has: { field: function, regex: '(\.getContext|(?i:loader)\.load(Async)?|^fetch|Texture\.from|localStorage\.setItem|document\.createElement)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "function loop() { const hero = new Image(); hero.src = 'hero.png'; requestAnimationFrame(loop); }"
+    - "function loop() { localStorage.setItem('save', JSON.stringify(state)); requestAnimationFrame(loop); }"
+  good:
+    - "const hero = new Image(); function loop() { ctx.drawImage(hero, 0, 0); requestAnimationFrame(loop); }"
+---
+id: web-garbage-every-frame
+language: JavaScript
+severity: info
+message: This makes a new math object every frame, which leads to stutter when the garbage is cleaned up.
+note: Keep one outside the loop and change it with .set() or .copy().
+rule: { kind: new_expression, has: { field: constructor, regex: '^(THREE\.|BABYLON\.|Phaser\.Math\.|PIXI\.)?(Vector[234]|Matrix[34]|Quaternion|Euler|Raycaster|Box3|Color[34]?|Point)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "function animate() { requestAnimationFrame(animate); camera.position.add(new THREE.Vector3(0, 0, speed * dt)); }"
+  good:
+    - "const step = new THREE.Vector3(); function animate() { requestAnimationFrame(animate); camera.position.add(step); }"
+---
+id: web-page-search-every-frame
+language: JavaScript
+severity: warning
+message: This searches or measures the page every frame, which forces slow layout work.
+note: Get the element once and keep it. Change its text only when the value changes.
+rule: { kind: call_expression, has: { field: function, regex: '(document\.(querySelector(All)?|getElementById|getElementsBy\w+)|\.getBoundingClientRect)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "function loop() { document.getElementById('score').textContent = score; requestAnimationFrame(loop); }"
+  good:
+    - "const label = document.getElementById('score'); function loop() { draw(); requestAnimationFrame(loop); }"
+---
+id: web-log-every-frame
+language: JavaScript
+severity: info
+message: Logging every frame is slow.
+note: Remove it, or log only when something changes.
+rule: { kind: call_expression, has: { field: function, regex: '^console\.(log|info|warn|debug|table)$' } }
+metadata:
+  category: performance
+  scope: always
+  bad: ["function loop() { console.log(player.x); requestAnimationFrame(loop); }"]
+  good: ["console.log('start'); function loop() { draw(); requestAnimationFrame(loop); }"]
+---
+id: web-removed-not-freed
+language: JavaScript
+severity: info
+message: Three.js keeps the geometry and texture of a removed object in graphics memory until you free them.
+note: Call dispose() on its geometry, material and textures.
+rule:
+  kind: call_expression
+  has: { field: function, regex: '(?i)(^|\.)scene\.remove$' }
+  not: { inside: { stopBy: end, kind: program, regex: '(?i)dispose' } }
+  inside:
+    stopBy: end
+    kind: program
+    regex: '\bTHREE\b|from .three'
+    # A few shared ones made at the start are fine. Ones made again and again fill the memory.
+    has:
+      stopBy: end
+      kind: new_expression
+      regex: '^new\s+(THREE\.)?\w*(Geometry|Material)\b'
+      inside: { stopBy: end, any: [{ kind: function_declaration }, { kind: method_definition }, { kind: arrow_function }] }
+metadata:
+  category: bug
+  bad: ["import * as THREE from 'three'; function add() { return new THREE.Mesh(new THREE.BoxGeometry(), paint); } function kill(enemy) { scene.remove(enemy.mesh); }"]
+  good:
+    - "import * as THREE from 'three'; function kill(enemy) { scene.remove(enemy.mesh); enemy.mesh.geometry.dispose(); }"
+    - "import * as THREE from 'three'; const box = new THREE.BoxGeometry(); function kill(enemy) { scene.remove(enemy.mesh); }"

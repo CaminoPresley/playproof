@@ -12,19 +12,75 @@ exclude = ["samples", ".github"]
 anyhow = "1"
 ast-grep-config = "0.51.4"
 ast-grep-core = "0.51.4"
-ast-grep-language = "0.51.4"
+ast-grep-language = { version = "0.51.4", default-features = false, features = [
+    "tree-sitter-c",
+    "tree-sitter-c-sharp",
+    "tree-sitter-cpp",
+    "tree-sitter-go",
+    "tree-sitter-java",
+    "tree-sitter-javascript",
+    "tree-sitter-kotlin",
+    "tree-sitter-lua",
+    "tree-sitter-python",
+    "tree-sitter-rust",
+    "tree-sitter-swift",
+    "tree-sitter-typescript",
+] }
 clap = { version = "4.6", features = ["derive"] }
+ctrlc = { version = "3.5", features = ["termination"] }
 ignore = "0.4"
 globset = "0.4"
+regex = "1"
+rmcp = { version = "3.17.1", default-features = false, features = ["server", "transport-io"] }
 serde = { version = "1", features = ["derive"] }
 serde_json = { version = "1", features = ["preserve_order"] }
 sha2 = "0.10"
+nvml-wrapper = "0.13"
 sysinfo = "0.40"
-toml = "0.9"
-which = "8"
-
-[dev-dependencies]
 tempfile = "3"
+tokio = { version = "1", default-features = false, features = ["rt", "macros", "process", "time", "io-util", "sync"] }
+toml = "0.9"
+tree-sitter-gdscript = "6.1"
+tree-sitter-luau = "1.2"
+which = "8"
+zip = { version = "9.10.1", default-features = false, features = ["deflate"] }
+shlex = "2.0.1"
+winsplit = "0.1.0"
+
+[target.'cfg(unix)'.dependencies]
+libc = "0.2"
+
+[target.'cfg(windows)'.dependencies]
+windows = { version = "0.62", features = [
+    "Win32_Foundation",
+    "Win32_Graphics_Gdi",
+    "Win32_Security",
+    "Win32_System_LibraryLoader",
+    "Win32_System_Performance",
+    "Win32_System_Threading",
+    "Win32_UI_HiDpi",
+    "Win32_UI_Input",
+    "Win32_UI_Input_KeyboardAndMouse",
+    "Win32_UI_WindowsAndMessaging",
+] }
+windows-sys = { version = "0.61", features = [
+    "Win32_Foundation",
+    "Win32_Security",
+    "Win32_System_Diagnostics_ToolHelp",
+    "Win32_System_JobObjects",
+    "Win32_System_SystemInformation",
+    "Win32_System_Threading",
+    "Win32_UI_Shell",
+] }
+
+# A game without a window, for the benchmark tests.
+[[example]]
+name = "bench-game"
+path = "tests/bench_game/game.rs"
+
+# Enough to read a crash, and much faster to build.
+[profile.dev]
+debug = "line-tables-only"
 
 [profile.release]
 lto = "thin"
