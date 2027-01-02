@@ -159,6 +159,14 @@ const TOOLS: &[Tool] = &[
         releases: &[],
     },
     Tool {
+        name: "uv",
+        adds: "Runs OpenEvolve, which judges the changes in `improve`",
+        page: "https://docs.astral.sh/uv/",
+        systems: &[],
+        by_hand: ["winget install astral-sh.uv", "brew install uv", "curl -LsSf https://astral.sh/uv/install.sh | sh"],
+        releases: &[],
+    },
+    Tool {
         name: "presentmon",
         adds: "Exact frame times of any Windows game in `bench`, without changing the game",
         page: "https://github.com/GameTechDev/PresentMon",

@@ -138,7 +138,8 @@ pub fn stop(root: &Path) -> Result<Status> {
         ),
         None => format!("The kept changes are on branch {}.", state.branch),
     }];
-    if git.snapshot()? != git.tree(&state.kept.commit)? {
+    let on_it = git.branch()?.as_ref() == Some(&state.branch);
+    if on_it && git.snapshot()? != git.tree(&state.kept.commit)? {
         notes.push("There are changes that were never checked. They are still in your files.".into());
     }
     Ok(describe(&state, notes))
