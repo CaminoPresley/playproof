@@ -115,7 +115,7 @@ fn sudo_does_not_reach_the_game() {
     };
     let home = std::env::temp_dir().join(format!("playproof-who-{}", std::process::id()));
     for limits in [Limits::default(), Limits { cpu_percent: Some(50), ..Limits::default() }] {
-        let mut command = shell("echo $(id -u) $(id -g) $HOME; touch /var/root/x 2>/dev/null && echo still root");
+        let mut command = shell("echo $(id -u) $(id -g) $HOME; touch /var/root/x 2>/dev/null && echo still root; true");
         command.stdout(std::fs::File::create(&home).unwrap());
         assert!(throttle::apply(&limits, command).unwrap().child.wait().unwrap().success());
         let said = std::fs::read_to_string(&home).unwrap();

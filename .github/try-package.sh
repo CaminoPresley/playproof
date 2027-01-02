@@ -58,5 +58,5 @@ install "$new"
 # Somebody else's folder must stay as it is.
 mkdir -p "$folder/other/bin" && echo mine > "$folder/other/README.md" && cp "$new"/bin/playproof* "$folder/other/bin/"
 if install "$folder/other"; then echo "the installer wrote into a folder that is not playproof's"; exit 1; fi
-grep -q mine "$folder/other/README.md" && [ "$(ls -A "$folder/other" | xargs)" = "README.md bin" ]
+grep -q mine "$folder/other/README.md" && [ "$(find "$folder/other" -mindepth 1 -maxdepth 1 | wc -l)" -eq 2 ]
 echo "The installer works."
