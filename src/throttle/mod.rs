@@ -1,5 +1,8 @@
 //! Runs a game on simulated weaker hardware or a bad network.
+// macOS can set no GPU clock, and has a journal of its own, which the system empties when it starts.
+#[cfg(not(target_os = "macos"))]
 mod gpu;
+#[cfg(not(target_os = "macos"))]
 mod journal;
 mod profiles;
 pub mod search;

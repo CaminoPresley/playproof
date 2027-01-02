@@ -7,7 +7,6 @@ use std::process::Command;
 use std::time::Duration;
 
 /// Keeps the GPU at or below `mhz` until the returned step runs.
-#[allow(dead_code)]
 pub fn limit(mhz: u32) -> Result<Undo> {
     permission("a GPU clock limit")?;
     find()?;
