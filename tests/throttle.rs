@@ -155,7 +155,11 @@ fn measured(limits: &Limits, job: &str) -> Option<f64> {
     }
 }
 
+/// macOS has no such limit. There it is one that changes nothing, so the rest of a test still means something.
 fn cores(cores: u32) -> Limits {
+    if cfg!(target_os = "macos") {
+        return Limits { memory_mb: Some(100_000), ..Default::default() };
+    }
     Limits { cores: Some(cores), ..Default::default() }
 }
 
@@ -182,8 +186,8 @@ fn half_the_cpu_does_about_half_the_work() {
 
 #[test]
 fn one_core_does_about_half_the_work_of_two() {
-    if std::thread::available_parallelism().unwrap().get() < 2 {
-        println!("SKIPPED: this computer has one core");
+    if cfg!(target_os = "macos") || std::thread::available_parallelism().unwrap().get() < 2 {
+        println!("SKIPPED: macOS cannot limit cores, and a computer with one core has nothing to limit");
         return;
     }
     let _alone = alone();
@@ -206,7 +210,9 @@ fn the_game_fails_at_its_memory_limit() {
     };
     let reached = result(&output);
     println!("stopped after {reached} MB of 600, with a limit of 200 MB ({})", output.status);
-    assert!(!output.status.success() && (100.0..=200.0).contains(&reached), "{reached}");
+    // On macOS playproof itself watches the memory, a hundred times a second. This job takes 10 MB in far less.
+    let most = if cfg!(target_os = "macos") { 590.0 } else { 200.0 };
+    assert!(!output.status.success() && (100.0..=most).contains(&reached), "{reached}");
     assert_eq!(result(&play(&Limits::default(), "allocate 600").unwrap()), 600.0);
 }
 

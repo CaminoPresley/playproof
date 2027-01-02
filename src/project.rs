@@ -170,6 +170,8 @@ fn walk(
         .require_git(false)
         .git_global(false)
         .max_depth(depth)
+        // Every system lists a folder in its own order, and the result must not depend on that.
+        .sort_by_file_name(Ord::cmp)
         .filter_entry(move |entry| {
             let folder = entry.depth() > 0 && entry.file_type().is_some_and(|kind| kind.is_dir());
             let library = folder && is_library(entry.path(), engine);
@@ -236,9 +238,14 @@ fn detect(root: &Path) -> (Engine, Option<String>) {
             Some(_) => others += 1,
             None => {}
         }
-        if let Some((engine, version)) = marker(entry.path())
-            && best.as_ref().is_none_or(|(depth, ..)| entry.depth() < *depth)
-        {
+        let Some((engine, version)) = marker(entry.path()) else { continue };
+        let better = match &best {
+            None => true,
+            // Two files of one engine side by side: take the one that names the version.
+            Some((depth, known, None)) if *depth == entry.depth() && *known == engine => version.is_some(),
+            Some((depth, ..)) => entry.depth() < *depth,
+        };
+        if better {
             best = Some((entry.depth(), engine, version));
         }
     }

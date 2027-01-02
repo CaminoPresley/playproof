@@ -9,6 +9,7 @@ measured_by() {
   cat "$work/result.json"; echo
   grep -q "\"frame_source\": *\"$1\"" "$work/result.json"
   grep -Eq '"fps": *[0-9]+' "$work/result.json"
+  grep -q '"failures": *0' "$work/result.json"
 }
 
 if [ "$(uname -s)" = Linux ]; then

@@ -256,8 +256,10 @@ fn watch(
                 notes.push(format!("froze: no new frame for {FREEZE} s, from {:.1} s after the start", now - silence));
                 break (Ending::Froze, now);
             }
-            // Windows itself waits five seconds before it calls a window hung.
-            if let Some(since) = hung_since.filter(|since| silence.is_none() && now - since >= 1.0) {
+            // Windows itself waits five seconds before it calls a window hung. It is wrong about some games, so new
+            // frames count for more.
+            let draws = pulses.iter().any(|pulse| pulse.count > 0 && now - pulse.changed < 2.0);
+            if let Some(since) = hung_since.filter(|since| silence.is_none() && !draws && now - since >= 1.0) {
                 notes.push(format!("froze: Windows found its window hung {since:.1} s after the start"));
                 break (Ending::Froze, now);
             }

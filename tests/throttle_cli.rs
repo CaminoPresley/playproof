@@ -19,6 +19,9 @@ fn text(output: &Output) -> String {
     format!("{}{}", String::from_utf8_lossy(&output.stdout), String::from_utf8_lossy(&output.stderr))
 }
 
+/// A limit that this system can set without administrator rights.
+const HARMLESS: &str = if cfg!(target_os = "macos") { "--cpu 90" } else { "--cores 1" };
+
 fn shell(line: &str) -> [&str; 3] {
     if cfg!(windows) { ["cmd", "/c", line] } else { ["sh", "-c", line] }
 }
@@ -26,10 +29,11 @@ fn shell(line: &str) -> [&str; 3] {
 #[test]
 fn the_game_keeps_out_of_the_json_result() {
     let folder = tempfile::tempdir().unwrap();
-    let output = throttle(folder.path(), "--cores 1 --json", &shell("echo hello && exit 3")).output().unwrap();
+    let output =
+        throttle(folder.path(), &format!("{HARMLESS} --json"), &shell("echo hello && exit 3")).output().unwrap();
     let result: serde_json::Value = serde_json::from_slice(&output.stdout).unwrap();
     assert_eq!((&result["ending"], &result["exit_code"]), (&"crashed".into(), &3.into()));
-    assert_eq!(result["limits"]["cores"], 1);
+    assert!(result["limits"]["cores"] == 1 || result["limits"]["cpu_percent"] == 90);
     assert!(String::from_utf8_lossy(&output.stderr).contains("hello"));
     assert_eq!(output.status.code(), Some(1));
 }
@@ -40,15 +44,18 @@ fn a_game_in_the_current_folder_is_found() {
     let folder = tempfile::tempdir().unwrap();
     let game = format!("my-game{}", std::env::consts::EXE_SUFFIX);
     std::fs::copy(env!("CARGO_BIN_EXE_playproof"), folder.path().join(&game)).unwrap();
-    let output = throttle(folder.path(), "--cores 1", &[&game, "--version"]).output().unwrap();
+    let output = throttle(folder.path(), HARMLESS, &[&game, "--version"]).output().unwrap();
     assert!(output.status.success(), "{}", text(&output));
 }
 
 #[test]
 fn limits_on_the_whole_computer_need_the_flag() {
     let folder = tempfile::tempdir().unwrap();
-    let whole_computer =
-        if cfg!(windows) { vec!["--gpu-mhz 900", "--profile bad-wifi"] } else { vec!["--gpu-mhz 900"] };
+    let whole_computer = match std::env::consts::OS {
+        "windows" => vec!["--gpu-mhz 900", "--profile bad-wifi"],
+        "macos" => vec!["--profile bad-wifi"],
+        _ => vec!["--gpu-mhz 900"],
+    };
     for options in whole_computer {
         let output = throttle(folder.path(), options, &shell("echo started")).output().unwrap();
         assert_eq!(output.status.code(), Some(2), "{}", text(&output));
@@ -77,7 +84,7 @@ fn what_cannot_be_done_is_an_error() {
 fn long_game(folder: &Path) -> Option<(Child, sysinfo::Pid)> {
     let line = if cfg!(windows) { "ping -n 60 127.0.0.1" } else { "echo ready; exec sleep 60" };
     let mut playproof =
-        throttle(folder, "--cores 1 --memory 500", &shell(line)).stderr(Stdio::piped()).spawn().unwrap();
+        throttle(folder, &format!("{HARMLESS} --memory 500"), &shell(line)).stderr(Stdio::piped()).spawn().unwrap();
     let mut words = String::new();
     for line in BufReader::new(playproof.stderr.take().unwrap()).lines().map_while(Result::ok) {
         words += &line;

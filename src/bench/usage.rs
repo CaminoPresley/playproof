@@ -31,13 +31,16 @@ struct Member {
 pub struct Family {
     system: System,
     members: BTreeMap<u32, Member>,
+    /// When the first one started, and its process group where the system has those.
+    first: (u64, Option<i32>),
     /// The living ones, for the input replay thread.
     pub alive: Arc<Mutex<Vec<u32>>>,
 }
 
 impl Family {
     pub fn new(pid: u32) -> anyhow::Result<Self> {
-        let mut family = Self { system: System::new()?, members: BTreeMap::new(), alive: Arc::default() };
+        let first = (0, group(pid));
+        let mut family = Self { system: System::new()?, members: BTreeMap::new(), first, alive: Arc::default() };
         family.system.refresh_processes_specifics(
             ProcessesToUpdate::Some(&[Pid::from_u32(pid)]),
             true,
@@ -46,6 +49,7 @@ impl Family {
         // A game that is gone already has no start time, and no children we could still find.
         let born = family.system.process(Pid::from_u32(pid)).map(|process| process.start_time());
         let gone = born.is_none().then_some(0);
+        family.first.0 = born.unwrap_or(u64::MAX);
         family.members.insert(pid, Member { born: born.unwrap_or_default(), cpu_ms: 0, memory: 0, gone });
         *family.alive.lock().unwrap() = vec![pid];
         Ok(family)
@@ -92,10 +96,28 @@ impl Family {
     /// The process, if one of ours started it and it is not known yet.
     fn child(&self, process: &sysinfo::Process) -> Option<(u32, u64)> {
         let (pid, born) = (process.pid().as_u32(), process.start_time());
-        let parent = self.members.get(&process.parent()?.as_u32())?;
+        let parent = process.parent()?.as_u32();
+        let ours = match self.members.get(&parent) {
+            Some(parent) => born >= parent.born && parent.gone.is_none_or(|gone| born <= gone),
+            None => born >= self.first.0 && self.is_orphan(pid, parent),
+        };
         let known = self.members.get(&pid).is_some_and(|member| member.born == born);
-        let ours = born >= parent.born && parent.gone.is_none_or(|gone| born <= gone);
         (!known && ours && process.thread_kind().is_none()).then_some((pid, born))
+    }
+
+    /// On macOS and Linux a game whose launcher has left gets a new parent. It is still in the launcher's process
+    /// group, which playproof may share with the programs next to it in a pipe: those have our own parent.
+    #[cfg(unix)]
+    fn is_orphan(&self, pid: u32, parent: u32) -> bool {
+        self.first.1.is_some()
+            && group(pid) == self.first.1
+            && group(parent) != self.first.1
+            && parent != std::os::unix::process::parent_id()
+    }
+
+    #[cfg(not(unix))]
+    fn is_orphan(&self, _pid: u32, _parent: u32) -> bool {
+        false
     }
 
     pub fn is_alive(&self) -> bool {
@@ -124,6 +146,17 @@ impl Family {
             }
         }
     }
+}
+
+#[cfg(unix)]
+fn group(pid: u32) -> Option<i32> {
+    // SAFETY: a plain question to the system.
+    Some(unsafe { libc::getpgid(pid as i32) }).filter(|&group| group > 0)
+}
+
+#[cfg(not(unix))]
+fn group(_pid: u32) -> Option<i32> {
+    None
 }
 
 fn now() -> u64 {
