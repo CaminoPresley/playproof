@@ -55,6 +55,16 @@ install "$new"
 "$new/bin/playproof" ext new kept --language python
 install "$new"
 "$new/bin/playproof" ext list | grep kept
+# A Linux without unzip, and one that has only python3.
+if [ "$(uname -s)" = Linux ]; then
+  for hidden in unzip 'unzip bsdtar'; do
+    tools=$(mktemp -d)
+    ln -s /usr/bin/* "$tools/"
+    for name in $hidden; do rm -f "$tools/$name"; done
+    (export PATH="$tools" && install "$folder/without $hidden")
+    (cd "$folder/without $hidden" && ./bin/playproof ext new hello --language rust && ./build-extension.sh hello)
+  done
+fi
 # Somebody else's folder must stay as it is.
 mkdir -p "$folder/other/bin" && echo mine > "$folder/other/README.md" && cp "$new"/bin/playproof* "$folder/other/bin/"
 if install "$folder/other"; then echo "the installer wrote into a folder that is not playproof's"; exit 1; fi

@@ -19,7 +19,12 @@ if [ -n "$there" ] && { [ ! -f "$home/.playproof" ] || [ -e "$home/.git" ]; }; t
   echo "$home already holds something that is not an installed playproof. Set PLAYPROOF_HOME to another folder." >&2
   exit 1
 fi
-command -v unzip > /dev/null || { echo "playproof's installer needs unzip." >&2; exit 1; }
+# Not every Linux comes with unzip.
+if command -v unzip > /dev/null; then unpack() { unzip -q "$1"; }
+elif command -v bsdtar > /dev/null; then unpack() { bsdtar -xf "$1"; }
+elif command -v python3 > /dev/null; then unpack() { python3 -m zipfile -e "$1" .; }
+else echo "playproof's installer needs unzip, bsdtar or python3." >&2; exit 1
+fi
 from=${PLAYPROOF_RELEASE:-https://github.com/CaminoPresley/playproof/releases/latest/download}
 work=$(mktemp -d)
 trap 'rm -rf "$work"' EXIT
@@ -29,7 +34,8 @@ curl -fsSL "$from/SHA256SUMS" -o "$work/SHA256SUMS"
 cd "$work"
 grep " playproof-$name.zip\$" SHA256SUMS > wanted
 if command -v sha256sum > /dev/null; then sha256sum -c wanted > /dev/null; else shasum -a 256 -c wanted > /dev/null; fi
-unzip -q "playproof-$name.zip"
+unpack "playproof-$name.zip"
+chmod +x playproof/bin/playproof playproof/build-extension.sh # python3 leaves this out
 mkdir -p "$home"
 mv playproof/.playproof "$home/"
 for item in playproof/* ; do
