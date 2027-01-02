@@ -165,7 +165,21 @@ pub fn warnings(limits: &Limits) -> Vec<String> {
     // Measured: at 20% of one core the game stands still for up to 470 ms at a time. Linux pauses about 20 ms.
     let bursts = "Windows gives a CPU share in bursts, with pauses of up to half a second. The average FPS is right, \
                   but stutters and the slowest 1% are not the game's own.";
-    (cfg!(windows) && limits.cpu_percent.is_some_and(|cpu| cpu < 100)).then(|| bursts.into()).into_iter().collect()
+    let bursts = (cfg!(windows) && limits.cpu_percent.is_some_and(|cpu| cpu < 100)).then(|| bursts.into());
+    let rights = "this limit needs administrator rights, and the game got them too: Windows hands them on.";
+    let rights = (cfg!(windows) && (limits.network.is_some() || limits.gpu_mhz.is_some())).then(|| rights.into());
+    bursts.into_iter().chain(rights).collect()
+}
+
+/// The user and group that called sudo. A limit that needs administrator rights must not give them to the game, which
+/// would also own its save files as root.
+#[cfg(unix)]
+pub fn real_user() -> Option<(u32, u32)> {
+    let id = |name| std::env::var(name).ok()?.parse().ok();
+    // SAFETY: always succeeds and touches no memory.
+    let root = unsafe { libc::geteuid() } == 0;
+    let id = (id("SUDO_UID")?, id("SUDO_GID")?);
+    root.then_some(id)
 }
 
 impl fmt::Display for Limits {

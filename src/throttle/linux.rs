@@ -33,6 +33,10 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     let id = format!("playproof-{}-{}", std::process::id(), COUNT.fetch_add(1, Ordering::Relaxed));
     let folder = Folder::new(&id)?;
     let root = unsafe { libc::geteuid() } == 0;
+    let player = super::real_user();
+    if let Some((user, _)) = player {
+        become_at_home(&mut command, user);
+    }
     // Each undo step also runs when a later part of this function fails.
     let mut undo = vec![];
     if let Some(mhz) = limits.gpu_mhz {
@@ -72,8 +76,17 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
         need("unshare", "util-linux")?;
         need("tc", "iproute2")?;
         std::fs::write(folder.0.join("resolv.conf"), format!("nameserver {DNS}\n"))?;
-        words.extend(["unshare", "--user", "--map-root-user", "--net", "--mount", "--"].map(OsString::from));
-        script += &network_script(network);
+        words.push("unshare".into());
+        // Root needs no pretended root, and could not turn into the real user inside of one.
+        words.extend(
+            (player.is_none()).then_some(["--user", "--map-root-user"]).into_iter().flatten().map(OsString::from),
+        );
+        words.extend(["--net", "--mount", "--"].map(OsString::from));
+        script += &network_script(network, player.is_none());
+    }
+    if let Some((user, group)) = player {
+        need("setpriv", "util-linux")?;
+        writeln!(script, "set -- setpriv --reuid={user} --regid={group} --init-groups -- \"$@\"")?;
     }
     script += HAND_OVER;
     words.extend(["sh".into(), "-c".into(), script.into(), "sh".into(), folder.0.clone().into_os_string()]);
@@ -141,7 +154,9 @@ fn mount_point(folder: &Path) -> PathBuf {
 ///
 /// Packets to this same computer pass `lo` once each way. Packets to elsewhere pass `play0` on the way out, and come
 /// in through `play1`, because only leaving packets can be slowed.
-fn network_script(network: &Network) -> String {
+///
+/// `pretended`: the script only looks like root, and hands the game its real user back.
+fn network_script(network: &Network, pretended: bool) -> String {
     let mut netem = format!("netem delay {}us", network.lag_ms * 500);
     if network.loss_percent > 0.0 {
         let _ = write!(netem, " loss {}%", network.loss_percent);
@@ -154,6 +169,11 @@ fn network_script(network: &Network) -> String {
     }
     let _ = write!(netem, " limit {room}");
     let (user, group) = unsafe { (libc::geteuid(), libc::getegid()) };
+    let hand_back = if pretended {
+        format!(r#"set -- unshare --user --map-user={user} --map-group={group} -- "$@""#)
+    } else {
+        String::new()
+    };
     format!(
         r#"
 if [ -e /etc/resolv.conf ]; then mount --bind "$dir/resolv.conf" /etc/resolv.conf; fi
@@ -172,7 +192,7 @@ ip link set play1 up
 tc qdisc add dev play1 root {netem}
 tc qdisc add dev play0 handle ffff: ingress
 tc filter add dev play0 parent ffff: matchall action mirred egress redirect dev play1
-set -- unshare --user --map-user={user} --map-group={group} -- "$@"
+{hand_back}
 "#
     )
 }
@@ -208,9 +228,26 @@ fn join_network(pid: u32) -> Result<()> {
     if unsafe { libc::geteuid() } == 0 {
         command.args(["--runas", "0"]);
     }
+    if super::real_user().is_some() {
+        command.arg("--netns-only");
+    }
     let output = tools::capture(command.arg(pid.to_string()), Duration::from_secs(20))?;
     ensure!(output.success(), "pasta cannot connect the game's network: {}", output.stderr.trim());
     Ok(())
+}
+
+/// Under sudo, the variables that name the user are root's.
+fn become_at_home(command: &mut Command, user: u32) {
+    command.env("XDG_RUNTIME_DIR", format!("/run/user/{user}"));
+    let Some(list) =
+        tools::capture(Command::new("getent").args(["passwd", &user.to_string()]), Duration::from_secs(10)).ok()
+    else {
+        return;
+    };
+    let fields: Vec<&str> = list.stdout.trim().split(':').collect();
+    if let [name, .., home, _shell] = &fields[..] {
+        command.env("USER", name).env("LOGNAME", name).env("HOME", home);
+    }
 }
 
 /// Finds the program the way `Command` would, before the shell hides the answer.
@@ -328,7 +365,7 @@ mod tests {
 
     #[test]
     fn each_way_gets_half_the_lag() {
-        let script = network_script(&Network { lag_ms: 101, loss_percent: 2.5, kbps: Some(2000) });
+        let script = network_script(&Network { lag_ms: 101, loss_percent: 2.5, kbps: Some(2000) }, true);
         assert!(script.contains("dev lo root netem delay 50500us loss 2.5% rate 2000kbit limit 183"), "{script}");
     }
 

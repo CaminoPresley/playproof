@@ -1,5 +1,5 @@
 //! Records and replays inputs on Windows, only ever while the game's own window is in front.
-use super::input::{Event, Held, Input, Recording};
+use super::input::{Event, Held, Input, Recording, for_the_game};
 use super::play::Game;
 use anyhow::{Result, ensure};
 use std::sync::atomic::{AtomicBool, Ordering};
@@ -14,12 +14,6 @@ use windows::Win32::UI::Input::*;
 use windows::Win32::UI::WindowsAndMessaging::*;
 use windows::core::{BOOL, w};
 
-const ALT: [u16; 2] = [0x38, 0xE038];
-const CONTROL: [u16; 2] = [0x1D, 0xE01D];
-const TAB: u16 = 0x0F;
-const ESCAPE: u16 = 0x01;
-/// Left and right Windows key, and the menu key.
-const SYSTEM_KEYS: [u16; 3] = [0xE05B, 0xE05C, 0xE05D];
 /// Mouse movements closer together than this are stored as one.
 const MERGE: f64 = 0.004;
 
@@ -180,12 +174,7 @@ impl Recorder {
         }
         let code = if flags & RI_KEY_E0 != 0 { code | 0xE000 } else { code };
         let down = flags & RI_KEY_BREAK == 0;
-        let (alt, control) = (self.held.has(&ALT), self.held.has(&CONTROL));
-        let switches = SYSTEM_KEYS.contains(&code)
-            || code == 0xE02A // A fake Shift some keyboards send around the arrows.
-            || (code == TAB && alt)
-            || (code == ESCAPE && (alt || control));
-        (!switches).then_some(Input::Key { code, down })
+        for_the_game(code, &self.held).then_some(Input::Key { code, down })
     }
 
     fn buttons(&mut self, flags: u16, data: u16, on_game: bool) {
@@ -387,6 +376,7 @@ fn on_screen(window: HWND, x: f64, y: f64) -> Option<(i32, i32)> {
 #[cfg(test)]
 mod tests {
     use super::*;
+    use crate::bench::input::TAB;
 
     fn recorder() -> Recorder {
         let mut recorder = Recorder::new().unwrap();

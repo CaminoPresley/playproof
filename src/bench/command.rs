@@ -2,14 +2,13 @@
 use super::play::Game;
 use super::{Change, Ending, Plan, Report, Verdict, compare, input, measure, stats};
 use crate::config::{self, Config};
+use crate::score::shell;
 use crate::throttle::{LimitArgs, Limits};
-use crate::{Context, Outcome, tools};
+use crate::{Context, Outcome};
 use anyhow::{Context as _, Result, bail, ensure};
 use serde::Serialize;
 use std::fmt::Write as _;
 use std::path::{Path, PathBuf};
-use std::process::Command;
-use std::time::Duration;
 
 /// Run a game several times and measure frame times, CPU, memory, GPU, load time, crashes and freezes.
 ///
@@ -166,11 +165,8 @@ fn plan(game: &GameArgs, ctx: &Context) -> Result<Plan> {
     }
     if let Some(build) = config.commands.build.filter(|_| !game.no_build) {
         ctx.note(format!("building: {build}"));
-        let limit = Duration::from_secs(config.commands.timeout.unwrap_or(1800));
-        let output = tools::capture(shell(&build).current_dir(path), limit)?;
-        if !output.success() {
-            let why = if output.status.is_some() { "failed" } else { "ran out of time" };
-            bail!("the build {why}:\n{}", end_of(&format!("{}\n{}", output.stdout, output.stderr)));
+        if let Some(problem) = shell(&build, path, config.commands.timeout)?.problem {
+            bail!("it does not build. {problem}");
         }
     }
     Ok(Plan { root: path.clone(), settings, limits: Limits::default() })
@@ -191,27 +187,6 @@ fn compiled(path: &Path) -> Result<Option<PathBuf>> {
     let program =
         program.with_context(|| format!("cannot tell which program in {} is the game", programs.display()))?;
     Ok(Some(std::path::absolute(program)?))
-}
-
-#[cfg(windows)]
-fn shell(line: &str) -> Command {
-    use std::os::windows::process::CommandExt;
-    let mut command = Command::new("cmd");
-    // Raw, because cmd reads quotes its own way. The outer pair is taken off by /S.
-    command.args(["/D", "/S", "/C"]).raw_arg(format!("\"{line}\""));
-    command
-}
-
-#[cfg(not(windows))]
-fn shell(line: &str) -> Command {
-    let mut command = Command::new("sh");
-    command.args(["-c", line]);
-    command
-}
-
-fn end_of(text: &str) -> String {
-    let lines: Vec<&str> = text.lines().filter(|line| !line.trim().is_empty()).collect();
-    lines[lines.len().saturating_sub(20)..].join("\n")
 }
 
 fn record(game: &GameArgs, output: &Path, ctx: &Context) -> Result<Outcome> {

@@ -3,12 +3,12 @@ use super::gpu;
 use crate::tools;
 use anyhow::{Context as _, Result, ensure};
 use serde::{Deserialize, Serialize};
-use std::path::{Path, PathBuf};
+use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
 use std::sync::{Mutex, Once};
 use std::time::Duration;
-use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
+use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
 /// Names, never commands: whoever can write the journal must not get to choose what an administrator runs.
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
@@ -16,8 +16,6 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 pub enum Change {
     /// The GPU's clocks are limited.
     GpuClocks,
-    /// clumsy is changing the network traffic.
-    Clumsy { program: PathBuf },
     /// A game runs in this systemd scope.
     Scope { unit: String, user: bool },
 }
@@ -26,7 +24,6 @@ impl Change {
     fn describe(&self) -> String {
         match self {
             Self::GpuClocks => "GPU clock limit".into(),
-            Self::Clumsy { .. } => "network limit (clumsy)".into(),
             Self::Scope { unit, .. } => format!("game still running in {unit}"),
         }
     }
@@ -35,7 +32,6 @@ impl Change {
     fn undo(&self) -> Result<bool> {
         match self {
             Self::GpuClocks => gpu::reset().map(|()| true),
-            Self::Clumsy { program } => stop_program(program),
             Self::Scope { unit, user } => stop_scope(unit, *user),
         }
     }
@@ -90,6 +86,13 @@ pub fn record(change: Change) -> Result<Entry> {
         .and_then(|()| std::fs::write(&path, serde_json::to_vec(&record)?))
         .with_context(|| format!("cannot write the undo journal {}", path.display()))?;
     Ok(Entry { path, change: record.change })
+}
+
+/// Whether any playproof, running or gone, still has this to undo.
+pub fn is_recorded(change: &Change) -> Result<bool> {
+    let files = std::fs::read_dir(folder()?).into_iter().flatten().flatten();
+    let mut records = files.filter_map(|file| serde_json::from_slice::<Record>(&std::fs::read(file.path()).ok()?).ok());
+    Ok(records.any(|record| record.change == *change))
 }
 
 /// Undoes the changes of every playproof that is gone.
@@ -171,32 +174,6 @@ fn start_time(pid: u32) -> Option<u64> {
     let pid = Pid::from_u32(pid);
     system.refresh_processes_specifics(ProcessesToUpdate::Some(&[pid]), true, ProcessRefreshKind::nothing());
     system.process(pid).map(|process| process.start_time())
-}
-
-/// Every running copy of this exact program file.
-fn copies(program: &Path) -> Result<Vec<Pid>> {
-    let mut system = System::new()?;
-    let kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::Always);
-    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
-    Ok(system.processes().values().filter(|process| process.exe() == Some(program)).map(|p| p.pid()).collect())
-}
-
-pub fn is_running(program: &Path) -> Result<bool> {
-    Ok(!copies(program)?.is_empty())
-}
-
-fn stop_program(program: &Path) -> Result<bool> {
-    let found = copies(program)?;
-    for pid in &found {
-        tools::kill_tree(pid.as_u32());
-    }
-    for _ in 0..50 {
-        if !is_running(program)? {
-            return Ok(!found.is_empty());
-        }
-        std::thread::sleep(Duration::from_millis(100));
-    }
-    anyhow::bail!("{} does not stop (it may need administrator rights)", program.display())
 }
 
 fn stop_scope(unit: &str, user: bool) -> Result<bool> {

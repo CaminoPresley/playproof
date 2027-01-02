@@ -61,7 +61,7 @@ fn stand_ins() {
     }
     let report = recover(&game, &temp.path().join("none"));
     assert_eq!((report.engine, report.trust), (Kind::UnityMono, Trust::None), "{report:?}");
-    assert!(report.skipped[0].why.contains("doctor --install ilspycmd"), "{report:?}");
+    assert!(report.skipped[0].why.contains("Install it with: dotnet tool install"), "{report:?}");
     assert!(!temp.path().join("none").exists());
 
     let hint = inspect(&game, None, &scanner, &Context::default()).unwrap();

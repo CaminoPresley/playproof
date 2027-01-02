@@ -190,6 +190,11 @@ fn built_in(project: &Project, files: &crate::project::Files) -> Result<Report> 
     Ok(Report { project: project.clone(), findings, files: read_files, skipped })
 }
 
+/// Whether scans read this kind of file.
+pub(crate) fn reads(path: &Path) -> bool {
+    Lang::of(path).is_some() || path.extension().is_some_and(|end| end == "gml")
+}
+
 fn plural(count: usize, word: &str) -> String {
     if count == 1 { word.into() } else { format!("{word}s") }
 }

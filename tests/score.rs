@@ -167,3 +167,57 @@ fn gates_come_before_everything() {
     config.commands.test = Some(if cfg!(windows) { "ping -n 30 127.0.0.1 > NUL" } else { "sleep 30" }.into());
     assert!(score("", &config, "", Some(&five), &[]).reasons[0].contains("did not finish in 1 seconds"));
 }
+
+/// With the real scanner: the code of a problem must not get out of sight.
+#[test]
+fn a_problem_still_counts_when_its_file_is_no_longer_scanned() {
+    let folder = tempfile::tempdir().unwrap();
+    let code = "class Hud : MonoBehaviour { void Update() { var a = GameObject.Find(\"A\");\n a.Go(); } }\n";
+    let put = |path: &str, text: &str| {
+        let path = folder.path().join(path);
+        std::fs::create_dir_all(path.parent().unwrap()).unwrap();
+        std::fs::write(path, text).unwrap();
+    };
+    put("ProjectSettings/ProjectVersion.txt", "m_EditorVersion: 2022.3.1f1\n");
+    put("Assets/Hud.cs", code);
+    let with = Instruments { measure, compare, ..Instruments::default() };
+    let score = |baseline: Option<&Evaluation>| {
+        let project = Project::open(folder.path()).unwrap();
+        evaluate_with(&project, &Config::default(), baseline, &[], &with, &Context::default()).unwrap()
+    };
+    let before = score(None);
+    assert!(before.metrics["findings"] >= 1.0, "{before:?}");
+    let hide = |path: &str, text: &str| {
+        std::fs::remove_file(folder.path().join("Assets/Hud.cs")).unwrap();
+        put(path, text);
+        let now = score(Some(&before));
+        assert!(now.combined_score <= 100.0, "{path}: {:?}", now.reasons);
+        assert_eq!(now.carried.len() as f64, before.metrics["findings"], "{path}: {:?}", now.reasons);
+        std::fs::remove_file(folder.path().join(path)).unwrap();
+        put("Assets/Hud.cs", code);
+    };
+    hide("Assets/Hud.cs", &format!("{code}//{}", "x".repeat(1024 * 1024)));
+    hide("Assets/vendor/Hud.cs", code);
+    hide("Assets/Tests/Hud.cs", code);
+    put("Assets/Hud.cs", "class Hud : MonoBehaviour { void Start() { } }");
+    assert!(score(Some(&before)).carried.is_empty(), "a real fix counts");
+}
+
+#[test]
+fn the_judged_version_does_not_choose_how() {
+    let folder = tempfile::tempdir().unwrap();
+    let path = |name: &str| folder.path().join(name);
+    for (name, settings) in [("old", "[commands]\ntest = \"echo 5 passed\"\n"), ("new", "")] {
+        std::fs::create_dir(path(name)).unwrap();
+        std::fs::write(path(name).join("playproof.toml"), settings).unwrap();
+    }
+    let playproof = |args: &[&str]| {
+        let output = std::process::Command::new(env!("CARGO_BIN_EXE_playproof")).args(args).output().unwrap();
+        serde_json::from_slice::<serde_json::Value>(&output.stdout).unwrap()
+    };
+    let (old, new, file) = (path("old"), path("new"), path("old.json"));
+    let [old, new, file] = [&old, &new, &file].map(|path| path.to_str().unwrap());
+    std::fs::write(file, playproof(&["score", old, "--json"]).to_string()).unwrap();
+    let now = playproof(&["score", new, "--json", "--baseline", file, "--before", old]);
+    assert_eq!(now["metrics"]["tests"], 5.0, "{now}");
+}

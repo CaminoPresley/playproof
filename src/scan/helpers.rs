@@ -544,3 +544,31 @@ fn dotnet(job: &Job) -> Result<Vec<Finding>> {
     }
     Ok(findings)
 }
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn only_options_that_read_code_reach_clang_tidy() {
+        let kept = |command: &str| {
+            let entry = harmless(&json!({ "directory": "/b", "file": "a.cpp", "command": command }))?;
+            let words = entry["arguments"].as_array().unwrap().iter().map(|word| word.as_str().unwrap().to_owned());
+            Some(words.collect::<Vec<_>>().join(" "))
+        };
+        let gcc = "/usr/bin/c++ -I../src -isystem lib -DNAME=1 -std=c++20 -O2 -Wall -o a.o -c a.cpp";
+        assert_eq!(kept(gcc).unwrap(), "c++ -I../src -isystem lib -DNAME=1 -std=c++20 -c a.cpp");
+        for bad in [
+            "clang++ -fplugin=evil.so -c a.cpp",
+            "clang++ \"-fpl\"ugin=evil.so -c a.cpp",
+            "clang++ -Xclang -load -Xclang evil.so -c a.cpp",
+            "clang++ -mllvm -load=evil.so -fpass-plugin=evil.so -c a.cpp",
+        ] {
+            assert_eq!(kept(bad).unwrap(), "clang++ -c a.cpp", "{bad}");
+        }
+        assert_eq!(kept("clang++ @options.rsp -c a.cpp"), None);
+        assert_eq!(kept("cl.exe /Iinc -DX /std:c++20 /O2 /c a.cpp").unwrap(), "cl.exe /Iinc -DX /std:c++20 -c a.cpp");
+        assert_eq!(kept("clang++ /Users/me/a.cpp").unwrap(), "clang++ -c a.cpp");
+    }
+}

@@ -1,5 +1,5 @@
 //! Recordings of a player's inputs. Each system's own code is in `input_<system>.rs`.
-use anyhow::{Context as _, Result, ensure};
+use anyhow::{Context as _, Result, bail, ensure};
 use serde::{Deserialize, Serialize};
 use std::path::Path;
 
@@ -36,6 +36,42 @@ pub struct Recording {
     pub events: Vec<Event>,
 }
 
+const ALT: [u16; 2] = [0x38, 0xE038];
+const CONTROL: [u16; 2] = [0x1D, 0xE01D];
+pub const TAB: u16 = 0x0F;
+const ESCAPE: u16 = 0x01;
+/// Left and right Windows key, and the menu key.
+const SYSTEM_KEYS: [u16; 3] = [0xE05B, 0xE05C, 0xE05D];
+
+/// Whether this is a key for the game, and not one that Windows itself acts on while `held` is down.
+pub fn for_the_game(code: u16, held: &Held) -> bool {
+    let (alt, control) = (held.has(&ALT), held.has(&CONTROL));
+    let real = (1..0xFF).contains(&(code & 0xFF)) && [0, 0xE0].contains(&(code >> 8));
+    let fake_shift = code == 0xE02A; // Some keyboards send it around the arrows.
+    real && !SYSTEM_KEYS.contains(&code)
+        && !fake_shift
+        && !(code == TAB && alt)
+        && !(code == ESCAPE && (alt || control))
+}
+
+/// What is wrong with a recording somebody may have edited. It must never do more than a recorder writes down.
+fn wrong(events: &[Event]) -> Option<String> {
+    let mut held = Held::default();
+    events.iter().find_map(|event| {
+        let fine = event.at.is_finite()
+            && event.at >= 0.0
+            && match event.input {
+                Input::Key { code, down } => !down || for_the_game(code, &held),
+                Input::Button { button, .. } => (1..=5).contains(&button),
+                Input::Wheel { amount, .. } => amount.abs() <= 32_767,
+                Input::Point { x, y } => [x, y].iter().all(|place| (0.0..=1.0).contains(place)),
+                Input::Look { dx, dy } => dx.abs() <= 32_767 && dy.abs() <= 32_767,
+            };
+        held.note(event.input);
+        (!fine).then(|| format!("{:?} at {} s is not an input for a game", event.input, event.at))
+    })
+}
+
 impl Recording {
     pub fn load(path: &Path) -> Result<Self> {
         let text =
@@ -48,8 +84,10 @@ impl Recording {
             path.display(),
             recording.system
         );
-        ensure!(recording.events.iter().all(|event| event.at.is_finite()), "{} has a wrong time", path.display());
         recording.events.sort_by(|a, b| a.at.total_cmp(&b.at));
+        if let Some(why) = wrong(&recording.events) {
+            bail!("{} cannot be replayed: {why}", path.display());
+        }
         Ok(recording)
     }
 
@@ -93,7 +131,6 @@ impl Held {
 mod elsewhere {
     use super::*;
     use crate::bench::play::Game;
-    use anyhow::bail;
     use std::sync::{Arc, Mutex};
 
     const WHY: &str = "recording and replaying inputs works only on Windows so far: here playproof cannot reliably \
@@ -154,6 +191,29 @@ mod tests {
         recording.system = "amiga".into();
         recording.save(&path).unwrap();
         assert!(Recording::load(&path).is_err());
+    }
+
+    #[test]
+    fn only_inputs_for_the_game_are_replayed() {
+        let key = |code| Input::Key { code, down: true };
+        let wrong = |inputs: &[Input]| {
+            let events: Vec<Event> = inputs.iter().map(|&input| Event { at: 1.0, input }).collect();
+            super::wrong(&events).is_some()
+        };
+        assert!(!wrong(&[key(TAB), key(ESCAPE), key(0x38), key(0x1F), Input::Point { x: 0.0, y: 1.0 }]));
+        for bad in [
+            &[key(0xE05B)][..],
+            &[key(0x38), key(TAB)],
+            &[key(0x1D), key(ESCAPE)],
+            &[key(0)],
+            &[key(0x1234)],
+            &[Input::Button { button: 9, down: true }],
+            &[Input::Point { x: 5.0, y: 0.5 }],
+            &[Input::Look { dx: i32::MIN + 1, dy: 0 }],
+        ] {
+            assert!(wrong(bad), "{bad:?}");
+        }
+        assert!(super::wrong(&[Event { at: f64::NAN, input: key(TAB) }]).is_some());
     }
 
     #[test]

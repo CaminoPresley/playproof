@@ -18,6 +18,17 @@ if [ "$(uname -s)" = Linux ]; then
   echo "== MangoHud measures vkcube"
   xvfb-run -a "$playproof" --json bench --runs 2 --warmup 3 --duration 5 -- vkcube > "$work/result.json" || true
   measured_by mangohud
+  echo "== Under sudo the game is slowed as the real user, not as root"
+  sudo apt-get install -yq passt iproute2
+  sudo modprobe sch_netem || { echo "no netem in this kernel"; exit 0; }
+  for limit in "--cpu 50" "--lag 100" "--cpu 50 --lag 100"; do
+    # shellcheck disable=SC2016,SC2086
+    sudo env "PATH=$PATH" "$playproof" throttle $limit -- \
+      sh -c 'echo "$(id -u) $HOME $(ping -c 3 127.0.0.1 | sed -n "s|^rtt[^=]*= [0-9.]*/\([0-9]*\).*|\1|p")"' > "$work/who.txt" 2>&1 || true
+    cat "$work/who.txt"
+    grep -q "$(id -u) $HOME" "$work/who.txt"
+    case "$limit" in *lag*) grep -Eq "$HOME 1[0-9][0-9]" "$work/who.txt" ;; esac
+  done
   exit
 fi
 

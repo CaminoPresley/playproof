@@ -6,15 +6,23 @@ use std::path::PathBuf;
 use std::process::Command;
 use std::time::Duration;
 
-/// Keeps the GPU at or below `mhz` until the returned step runs.
+/// Keeps the GPU at or below `mhz` until the returned step runs. That step gives the clocks back to the driver, also
+/// when somebody had set their own limit before: nvidia-smi does not tell.
 pub fn limit(mhz: u32) -> Result<Undo> {
     permission("a GPU clock limit")?;
     find()?;
+    ensure!(
+        !journal::is_recorded(&journal::Change::GpuClocks)?,
+        "the GPU is already limited by another playproof. Wait for it, or undo what one left behind with \
+         `playproof throttle --reset`"
+    );
     let entry = journal::record(journal::Change::GpuClocks)?;
     if let Err(error) = nvidia_smi(&format!("--lock-gpu-clocks=0,{mhz}")) {
-        // With several cards, the first ones may have taken the limit.
-        let _ = reset();
-        entry.cross_out();
+        // With several cards, the first ones may have taken the limit. Then dropping the entry undoes it, and keeps
+        // it in the journal if that fails.
+        if !error.to_string().to_lowercase().contains("clocks set to") {
+            entry.cross_out();
+        }
         return Err(error.context(format!("cannot limit the GPU to {mhz} MHz")));
     }
     Ok(release(entry))

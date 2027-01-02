@@ -8,8 +8,10 @@ cd "$folder"
 if command -v unzip > /dev/null; then unzip -q "$zip"; else 7z x "$zip" > /dev/null; fi
 cd playproof
 if ! ./bin/playproof --version; then
-  echo "This machine cannot run this build; the package was only unpacked."
-  [ "$(uname -s)" = Darwin ] && exit 0
+  # Only the package for Intel Macs is built on a machine that may not run it.
+  case "$(uname -sm) $zip" in
+    "Darwin arm64 "*playproof-macos-x64.zip) echo "This machine cannot run this build; it was only unpacked."; exit 0 ;;
+  esac
   exit 1
 fi
 ./bin/playproof doctor > /dev/null

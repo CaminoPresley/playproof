@@ -11,8 +11,8 @@ use anyhow::{Context, Result, bail, ensure};
 use std::io::{ErrorKind, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
-use std::sync::Arc;
 use std::sync::atomic::{AtomicBool, Ordering};
+use std::sync::{Arc, Mutex, Once};
 use std::time::{Duration, Instant};
 
 pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
@@ -27,7 +27,9 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     if let Some(network) = network {
         let shaping = Shaping::start(network)?;
         undo.push(Box::new(move || drop(shaping)));
-        run_as_the_real_user(&mut command)?;
+        if let Some((user, group)) = super::real_user() {
+            command.uid(user).gid(group);
+        }
     }
     let cpu_percent = cpu_percent.filter(|&percent| percent < 100);
     let watched = cpu_percent.is_some() || memory_mb.is_some();
@@ -181,12 +183,19 @@ impl Shaping {
             is_root(),
             "limiting the network changes the whole computer and needs administrator rights: run playproof with sudo"
         );
+        undo_when_stopped();
+        let busy = system("dnctl", &["list"])?;
+        let taken = |number: &&str| busy.lines().any(|line| line.trim_start().starts_with(&format!("{number}:")));
         let mut journal = match std::fs::File::create_new(JOURNAL) {
             Err(error) if error.kind() == ErrorKind::AlreadyExists => bail!(
                 "a network limit is already in force. If no other playproof is running, undo it with `playproof throttle --reset`"
             ),
             journal => journal.with_context(|| format!("cannot write {JOURNAL}"))?,
         };
+        if let Some(number) = PIPES.iter().find(|number| taken(number)) {
+            std::fs::remove_file(JOURNAL)?;
+            bail!("somebody else uses the network pipe {number} on this computer, and playproof would overwrite it");
+        }
         // From here on, leaving early undoes what was done.
         let shaping = Self;
         journal.write_all(rules().as_bytes())?;
@@ -206,8 +215,29 @@ impl Shaping {
     }
 }
 
+/// One undoing at a time.
+static UNDOING: Mutex<()> = Mutex::new(());
+
+/// Ctrl+C and a closed terminal end the program without dropping anything, so undo from there too.
+fn undo_when_stopped() {
+    static ONCE: Once = Once::new();
+    ONCE.call_once(|| {
+        let handler = ctrlc::set_handler(|| {
+            let _turn = UNDOING.lock();
+            if let Err(error) = reset() {
+                eprintln!("The network limit is still in force: {error:#}. Undo it with `playproof throttle --reset`.");
+            }
+            std::process::exit(130);
+        });
+        if handler.is_err() {
+            eprintln!("Ctrl+C will not undo the network limit: use `playproof throttle --reset` after it.");
+        }
+    });
+}
+
 impl Drop for Shaping {
     fn drop(&mut self) {
+        let _turn = UNDOING.lock();
         if let Err(error) = reset() {
             eprintln!("The network limit is still in force: {error:#}. Undo it with `playproof throttle --reset`.");
         }
@@ -253,16 +283,6 @@ pub fn pipes(network: &Network) -> Result<[String; 2]> {
 pub fn rules() -> String {
     let [out, into] = PIPES;
     format!("dummynet out quick all pipe {out}\ndummynet in quick on ! lo0 all pipe {into}\n")
-}
-
-/// Under sudo the game would own its save files as root. Start it as the person who called sudo.
-fn run_as_the_real_user(command: &mut Command) -> Result<()> {
-    let id =
-        |name| std::env::var(name).ok().map(|id| id.parse::<u32>().with_context(|| format!("{name} is no number")));
-    if let (Some(user), Some(group)) = (id("SUDO_UID").transpose()?, id("SUDO_GID").transpose()?) {
-        command.uid(user).gid(group);
-    }
-    Ok(())
 }
 
 fn is_root() -> bool {

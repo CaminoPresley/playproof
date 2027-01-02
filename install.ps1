@@ -37,6 +37,7 @@ try {
         }
     }
     & "$target\bin\playproof.exe" --version
+    if ($LASTEXITCODE -ne 0) { throw "playproof was copied to $target, but it does not run on this computer." }
     Write-Host "Installed in $target. Tell your agent: read $target\AGENTS.md"
 } finally {
     Remove-Item $work -Recurse -Force -ErrorAction SilentlyContinue

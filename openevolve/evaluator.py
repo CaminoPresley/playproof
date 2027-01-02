@@ -57,7 +57,11 @@ class Game:
         return json.loads(done.stdout)
 
     def judge(self, program_path):
-        shutil.copyfile(program_path, self.game / self.file)
+        target = self.game / self.file
+        # A link in the copy can lead back to the real game, which must stay as it is.
+        if target.is_symlink() or not target.resolve().is_relative_to(self.game.resolve()):
+            raise ValueError(f"{self.file} is behind a link, so a new version of it would not stay in the copy")
+        shutil.copyfile(program_path, target)
         return self.score("--baseline", self.baseline, "--before", self.before)
 
 

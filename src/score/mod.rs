@@ -6,6 +6,7 @@ mod commands;
 pub mod features;
 pub mod findings;
 mod speed;
+pub(crate) use commands::shell;
 pub(crate) use speed::new_failure;
 
 use crate::config::{self, Config};
@@ -16,7 +17,7 @@ use crate::{Context, Outcome, bench, extensions, scan, throttle};
 use anyhow::{Context as _, Result, ensure};
 use features::Loss;
 use serde::{Deserialize, Serialize};
-use std::collections::BTreeMap;
+use std::collections::{BTreeMap, HashSet};
 use std::path::{Path, PathBuf};
 
 #[derive(clap::Args)]
@@ -27,7 +28,7 @@ pub struct Args {
     /// Compare with this result of an earlier `playproof score --json`, which keeps its own score
     #[arg(long, value_name = "FILE")]
     pub baseline: Option<PathBuf>,
-    /// The game as it was for the baseline, to notice deleted features
+    /// The game as it was for the baseline, to notice deleted features. Its playproof.toml is the one that counts
     #[arg(long, value_name = "FOLDER", requires = "baseline")]
     pub before: Option<PathBuf>,
 }
@@ -128,7 +129,8 @@ pub(crate) fn look(
     }
     findings::add(&mut report.findings, silenced.findings);
     if let Some(before) = baseline {
-        now.carried = carry(before, &report, lost, silenced.comments, &silenced.files, &mut now.reasons);
+        let unscanned = unscanned(before, &report, project, config)?;
+        now.carried = carry(before, &report, lost, &unscanned, silenced.comments, &silenced.files, &mut now.reasons);
     }
     now.scan = Some(report);
     // Shown next to the score. They never change it: only findings and the benchmark do.
@@ -223,13 +225,37 @@ pub(crate) fn rejected(mut now: Evaluation, problem: String) -> Evaluation {
     now
 }
 
+/// Findings whose code is still there, in a file that scans leave out: too big now, moved to a library folder, or named
+/// like a test. Gives their ids.
+fn unscanned(before: &Evaluation, now: &scan::Report, project: &Project, config: &Config) -> Result<HashSet<String>> {
+    let Some(old) = &before.scan else { return Ok(HashSet::new()) };
+    let (gone, _) = findings::difference(&old.findings, &now.findings);
+    let files = project.files(&config.project.exclude)?;
+    let scanned: HashSet<&str> =
+        files.code.iter().map(|(path, _)| path).chain(&files.gml).map(String::as_str).collect();
+    let read = |path: &str| crate::scan::reads(Path::new(path));
+    let left: Vec<_> = gone
+        .into_iter()
+        .filter(|old| !old.snippet.is_empty() && read(&old.file) && !scanned.contains(old.file.as_str()))
+        .collect();
+    if left.is_empty() {
+        return Ok(HashSet::new());
+    }
+    let all = features::read_folder(&project.root)?;
+    let hidden = all.iter().filter(|(path, _)| read(path) && !scanned.contains(path.as_str()));
+    let lines: HashSet<&str> = hidden.flat_map(|(_, file)| file.text.lines().map(str::trim)).collect();
+    let there = |old: &&Finding| lines.iter().any(|line| line.starts_with(old.snippet.as_str()));
+    Ok(left.into_iter().filter(there).map(|old| old.id.clone()).collect())
+}
+
 /// Findings of the baseline that are missing now, although nobody fixed them.
 fn carry(
     before: &Evaluation,
     now: &scan::Report,
     lost: &[Loss],
+    unscanned: &HashSet<String>,
     comments: usize,
-    silenced: &std::collections::HashSet<String>,
+    silenced: &HashSet<String>,
     reasons: &mut Vec<String>,
 ) -> Vec<Finding> {
     let mut carried = before.carried.clone();
@@ -245,7 +271,9 @@ fn carry(
         };
         if lost.iter().any(|loss| in_lost(&loss)) {
             deleted.push(finding);
-        } else if newly_skipped.iter().any(|skip| skip.what == finding.source || skip.what.contains(&finding.file)) {
+        } else if unscanned.contains(&finding.id)
+            || newly_skipped.iter().any(|skip| skip.what == finding.source || skip.what.contains(&finding.file))
+        {
             unseen.push(finding);
         } else if new_comments > 0 && finding.source != "playproof" && silenced.contains(&finding.file) {
             // Some tools need the whole game, so their hidden findings do not show up in the scan of the copies.
@@ -412,8 +440,13 @@ pub fn run(args: Args, ctx: &Context) -> Result<Outcome> {
 }
 
 pub fn run_with(args: Args, with: &Instruments, ctx: &Context) -> Result<Outcome> {
-    let project = (with.open)(&args.path)?;
-    let config = Config::load(&project.root)?;
+    let mut project = (with.open)(&args.path)?;
+    let mut config = Config::load(&project.root)?;
+    if let Some(before) = &args.before {
+        // The version that is judged must not choose how.
+        project.engine = (with.open)(before)?.engine;
+        config = Config::load(before)?;
+    }
     let baseline: Option<Evaluation> = match &args.baseline {
         Some(path) => {
             let text = std::fs::read_to_string(path).with_context(|| format!("cannot read {}", path.display()))?;

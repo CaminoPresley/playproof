@@ -140,6 +140,11 @@ impl Pulse {
 pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>) -> Result<Played> {
     let taken = gpu.and_then(Gpu::taken).unwrap_or_default();
     let folder = tempfile::tempdir()?;
+    // Under sudo the game runs as the real user, and writes its frame times here.
+    #[cfg(unix)]
+    if let Some((user, group)) = throttle::real_user().filter(|_| plan.limits != Limits::default()) {
+        std::os::unix::fs::chown(folder.path(), Some(user), Some(group))?;
+    }
     let (mut sources, mut problems) = frames::sources(folder.path());
     let mut game = Game::start(plan, folder.path(), |command| {
         sources.retain_mut(|source| match source.prepare(command) {

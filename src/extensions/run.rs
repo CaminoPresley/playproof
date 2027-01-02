@@ -205,7 +205,8 @@ mod tests {
     fn paths_become_project_paths() {
         let root = std::env::temp_dir().join("game");
         let inside = root.join("src").join("a.cs");
-        for file in [inside.to_str().unwrap(), "src/a.cs", "./src/a.cs", "src\\a.cs"] {
+        let windows = cfg!(windows).then_some("src\\a.cs");
+        for file in [inside.to_str().unwrap(), "src/a.cs", "./src/a.cs"].into_iter().chain(windows) {
             assert_eq!(accept(finding(file), &root).unwrap().file, "src/a.cs", "{file}");
         }
         for file in ["", "../other/a.cs", "src/../../a.cs", "/etc/passwd"] {

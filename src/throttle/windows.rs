@@ -7,9 +7,11 @@ use std::mem::{size_of, zeroed};
 use std::net::UdpSocket;
 use std::os::windows::io::{AsRawHandle, FromRawHandle, OwnedHandle};
 use std::os::windows::process::CommandExt;
+use std::path::Path;
 use std::process::{Child, Command};
 use std::ptr::{null, null_mut};
 use std::time::{Duration, Instant};
+use sysinfo::{ProcessRefreshKind, ProcessesToUpdate, System, UpdateKind};
 use windows_sys::Win32::System::Diagnostics::ToolHelp::*;
 use windows_sys::Win32::System::JobObjects::*;
 use windows_sys::Win32::System::SystemInformation::*;
@@ -147,14 +149,16 @@ fn check(good: bool, problem: &'static str) -> Result<()> {
 fn slow_network(network: &Network) -> Result<Undo> {
     let clumsy = tools::find("clumsy")
         .context("clumsy not found: it slows the network on Windows (https://jagt.github.io/clumsy)")?;
-    ensure!(!journal::is_running(&clumsy)?, "clumsy is already running: close it first");
-
-    let entry = journal::record(journal::Change::Clumsy { program: clumsy.clone() })?;
+    ensure!(!is_running(&clumsy)?, "clumsy is already running: close it first");
+    // Windows ends clumsy with this job, also when playproof itself is killed. So nothing can be left behind.
     let job = job(&Limits::default())?;
     let mut command = Command::new(&clumsy);
     command.args(clumsy_options(network)).current_dir(clumsy.parent().context("clumsy has no folder")?);
     let mut child = command.spawn().context("cannot start clumsy")?;
-    join(&job, &child)?;
+    if let Err(error) = join(&job, &child) {
+        let _ = child.kill();
+        return Err(error);
+    }
 
     // clumsy reports problems only in its window, so see for ourselves that packets are slow.
     let end = Instant::now() + Duration::from_secs(15);
@@ -164,7 +168,15 @@ fn slow_network(network: &Network) -> Result<Undo> {
         std::thread::sleep(Duration::from_millis(200));
     }
     ensure!(child.try_wait()?.is_none(), "clumsy ended right after its start");
-    Ok(release((entry, job)))
+    Ok(release(job))
+}
+
+/// Whether a copy of this exact program file runs.
+fn is_running(program: &Path) -> Result<bool> {
+    let mut system = System::new()?;
+    let kind = ProcessRefreshKind::nothing().with_exe(UpdateKind::Always);
+    system.refresh_processes_specifics(ProcessesToUpdate::All, true, kind);
+    Ok(system.processes().values().any(|process| process.exe() == Some(program)))
 }
 
 /// A packet to this same computer passes clumsy once, as outbound, so both kinds of round trip get the whole lag.

@@ -208,7 +208,8 @@ struct Symbol {
     lines: (usize, usize),
     /// Words of the body, without comments.
     words: Vec<String>,
-    test: bool,
+    /// For a test, all of it but the layout and the comments: `>` and `>=` are not the same test.
+    test: Option<Vec<String>>,
 }
 
 fn code(before: &Files, after: &Files, changes: &mut Changes) {
@@ -242,13 +243,13 @@ fn code(before: &Files, after: &Files, changes: &mut Changes) {
     let (used_before, used_now) = (uses(before), uses(after));
     let mut lost_types: Vec<String> = vec![];
     for (path, was, now) in pairs {
-        if was.test {
-            if now.is_none_or(|now| now.words != was.words) {
+        if was.test.is_some() {
+            if now.is_none_or(|now| now.test != was.test) {
                 changes.tests.push(format!("{} in {path}", was.name));
             }
             continue;
         }
-        let emptied = now.is_some_and(|now| was.words.len() >= 6 && now.words.len() <= 2);
+        let emptied = now.is_some_and(|now| does_something(&was.words) && !does_something(&now.words));
         if now.is_some() && !emptied {
             // Taking out the only call is as good as deleting it.
             let name = was.name.rsplit('.').next().unwrap_or(&was.name);
@@ -292,7 +293,7 @@ fn uses(files: &Files) -> HashMap<String, usize> {
             for (index, line) in file.text.lines().enumerate() {
                 let inside = |symbol: &&Symbol| (symbol.lines.0..=symbol.lines.1).contains(&(index + 1));
                 let around: Vec<&Symbol> = symbols.iter().filter(inside).collect();
-                if around.iter().any(|symbol| symbol.test) {
+                if around.iter().any(|symbol| symbol.test.is_some()) {
                     continue;
                 }
                 for word in WORD.find_iter(line.split('#').next().unwrap_or(line)) {
@@ -418,7 +419,14 @@ fn visit(node: &Syntax, inside: &mut Vec<String>, found: &mut Vec<Symbol>) {
             name: full.join("."),
             lines: (node.start_pos().line() + 1, node.end_pos().line() + 1),
             words,
-            test: kind == "function" && is_test(node, &name),
+            test: (kind == "function" && is_test(node, &name)).then(|| {
+                let mut exact = vec![];
+                node.prev_all()
+                    .take_while(|item| item.kind().contains("attribute"))
+                    .for_each(|it| parts(&it, &mut exact));
+                parts(node, &mut exact);
+                exact
+            }),
         });
         if kind == "function" {
             return;
@@ -495,6 +503,50 @@ fn collect(node: &Syntax, words: &mut Vec<String>) {
     node.children().for_each(|child| collect(&child, words));
 }
 
+/// Every piece of code but commas, which formatters add and remove.
+fn parts(node: &Syntax, found: &mut Vec<String>) {
+    if node.kind().contains("comment") {
+        return;
+    }
+    if node.is_leaf() && node.text() != "," {
+        found.push(node.text().trim().to_owned());
+    }
+    node.children().for_each(|child| parts(&child, found));
+}
+
+/// False for a body that only gives up (`pass`, `return null`), or only writes to a log: that may go.
+fn does_something(words: &[String]) -> bool {
+    const NOTHING: &[&str] = &[
+        "pass",
+        "return",
+        "null",
+        "nil",
+        "None",
+        "nullptr",
+        "undefined",
+        "true",
+        "false",
+        "True",
+        "False",
+        "default",
+        "0",
+        "void",
+        "function",
+        "end",
+        "self",
+        "this",
+        "todo",
+        "unimplemented",
+        "Ok",
+        "Default",
+    ];
+    static LOG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:console|debug|log|e?print(?:f|ln|_debug)?|trace|info|warn(?:ing)?|ue_log)$").unwrap()
+    });
+    words.iter().any(|word| !NOTHING.contains(&word.as_str()))
+        && !(words.len() < 12 && words.iter().take(2).any(|word| LOG.is_match(word)))
+}
+
 fn is_test(node: &Syntax, name: &str) -> bool {
     static MARK: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"^\s*(?:#?\[\s*(?:\w+::)*(?:test|Test|UnityTest|TestCase|TestMethod|Fact|Theory|rstest|case)\b|@Test\b|@(?:pytest|test)\b)")
@@ -536,7 +588,10 @@ fn godot(text: &str, file: &str) -> Vec<Symbol> {
         if kind == "type" {
             classes.push((own, start[3].to_owned()));
         }
-        let test = kind == "function" && start[3].starts_with("test_");
+        let test = (kind == "function" && start[3].starts_with("test_")).then(|| {
+            let code = body[..used].iter().filter(|line| !blank(line));
+            code.map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
+        });
         found.push(Symbol { kind, name, lines: (index + 1, index + 1 + used), words, test });
     }
     found
@@ -592,6 +647,9 @@ mod tests {
         assert!(lost("a.py", old, &old.replace("jump", "leap")).is_empty());
         let inlined = "def run(p):\n  p.speed = p.power * 3\n  p.grounded = False\n  p.x += p.speed\n";
         assert!(lost("a.py", old, inlined).is_empty());
+        // A short one counts too, but not one that only writes to a log.
+        assert_eq!(lost("a.cs", "class A { void Hit() { Go(1); } }", "class A { void Hit() { } }").len(), 1);
+        assert!(lost("a.cs", "class A { void Hit() { Debug.Log(1); } }", "class A { void Hit() { } }").is_empty());
         let stub = "def jump(p):\n  pass\n\ndef run(p):\n  p.x += p.speed\n";
         assert_eq!(lost("a.py", old, stub), ["function jump (now empty)"]);
         let hidden = "def jump(p):\n  # p.speed = p.power * 3\n  pass\n\ndef run(p):\n  p.x += p.speed\n";
@@ -622,19 +680,19 @@ mod tests {
         for (path, before, call) in [
             (
                 "a.rs",
-                "fn hit(a: u8) {}\nfn run() { hit(1); }\n#[cfg(test)]\nmod tests { use super::*; fn x() { hit(2) } }",
+                "fn hit(a: u8) {}\nfn run() { go(); hit(1); }\n#[cfg(test)]\nmod tests { use super::*; fn x() { hit(2) } }",
                 "hit(1);",
             ),
-            ("a.cs", "class A { void Hit() { Hit(); } void Run() { Hit(); } }", "void Run() { Hit(); }"),
-            ("a.cpp", "void hit(int a);\nvoid hit(int a) { go(a); }\nvoid run() { hit(1); }", "hit(1);"),
-            ("a.js", "const hit = () => { go() }; function run() { hit(); }", "hit();"),
+            ("a.cs", "class A { void Hit() { Hit(); } void Run() { Go(); Hit(); } }", "Go(); Hit();"),
+            ("a.cpp", "void hit(int a);\nvoid hit(int a) { go(a); }\nvoid run() { go(2); hit(1); }", "hit(1);"),
+            ("a.js", "const hit = () => { go() }; function run() { go(); hit(); }", "hit();"),
             ("a.py", "def hit():\n  go()\ndef test_hit():\n  hit()\ndef run():\n  1, hit()\n", ", hit()"),
-            ("a.lua", "local function hit() go() end\nfunction love.update() hit() end", "hit() end\nfunction love"),
-            ("a.gd", "func hit():\n\tgo()\n\nfunc _process(d):\n\td = 1; hit()\n", "; hit()"),
+            ("a.lua", "local function hit() go() end\nfunction love.update() go() hit() end", ""),
+            ("a.gd", "func hit():\n\tgo()\n\nfunc _process(d):\n\tgo(d); hit()\n", "; hit()"),
         ] {
             let after = match path {
-                "a.cs" => before.replace(call, "void Run() { }"),
-                "a.lua" => before.replace("update() hit() end", "update() end"),
+                "a.cs" => before.replace(call, "Go();"),
+                "a.lua" => before.replace("go() hit() end", "go() end"),
                 _ => before.replace(call, ""),
             };
             assert_ne!(before, after, "{path}");
@@ -659,5 +717,11 @@ mod tests {
         let changes = compare(&files(&[("a.rs", old)]), &files(&[("a.rs", "fn run() {}\n#[test]\nfn works() {}\n")]));
         assert_eq!(changes.tests, ["works in a.rs"]);
         assert!(changes.lost.is_empty());
+        let same = |new: &str| compare(&files(&[("a.rs", old)]), &files(&[("a.rs", new)])).tests.is_empty();
+        assert!(same(&old.replace("run());", "run(),\n    );")), "only the layout");
+        assert!(!same(&old.replace("_eq", "_ne")) && !same(&old.replace("(1, run", "(1, -run")));
+        assert!(!same(&old.replace("#[test]", "#[test]\n#[ignore]")) && !same(&old.replace("#[test]\n", "")));
+        let (old, weak) = ("func test_hp():\n\tassert(hp > 0)\n", "func test_hp():\n\tassert(hp >= 0)\n");
+        assert_eq!(compare(&files(&[("a.gd", old)]), &files(&[("a.gd", weak)])).tests, ["a.test_hp in a.gd"]);
     }
 }
