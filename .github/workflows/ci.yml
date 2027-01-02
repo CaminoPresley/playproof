@@ -29,9 +29,16 @@ jobs:
         with:
           cache-on-failure: true
       - uses: astral-sh/setup-uv@v6
+      - name: Helpers for the network limit (Linux)
+        if: runner.os == 'Linux'
+        run: |
+          sudo apt-get update -q && sudo apt-get install -yq passt iproute2
+          sudo modprobe sch_netem || echo "no netem in this kernel"
       - run: cargo fmt --check
       - run: cargo clippy --all-targets --locked -- -D warnings
       - run: cargo test --locked --no-fail-fast
+      - name: Show what the limits did, and what was skipped
+        run: cargo test --locked --test throttle --test throttle_cli -- --nocapture
       # Limits that need administrator rights. These machines are thrown away afterwards, so they may be changed.
       - name: Test the network limit (macOS)
         if: runner.os == 'macOS'
