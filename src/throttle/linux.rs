@@ -203,7 +203,8 @@ fn wait_for_start(running: &mut Running, folder: &Path, mut network: bool) -> Re
 fn join_network(pid: u32) -> Result<()> {
     let pasta = tools::find("pasta").context("pasta not found: install the package `passt`")?;
     let mut command = Command::new(pasta);
-    command.args(["--config-net", "--quiet", "--ns-ifname", "play0", "--dns-forward", DNS]);
+    // Without --no-map-gw, the router's address would lead to this computer.
+    command.args(["--config-net", "--quiet", "--ns-ifname", "play0", "--dns-forward", DNS, "--no-map-gw"]);
     if unsafe { libc::geteuid() } == 0 {
         command.args(["--runas", "0"]);
     }
