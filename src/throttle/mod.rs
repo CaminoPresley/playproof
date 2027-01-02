@@ -334,8 +334,7 @@ pub fn run(args: Args, ctx: &Context) -> Result<Outcome> {
         return Ok(if report.failures > 0 { Outcome::Bad } else { Outcome::Good });
     }
 
-    let mut command = Command::new(&settings.command[0]);
-    command.args(&settings.command[1..]).current_dir(root.join(settings.directory.unwrap_or_default()));
+    let mut command = bench::command_for(&root, &settings)?;
     // stdout is for playproof's own result.
     command.stdout(Stdio::from(std::io::stderr()));
     ctx.note(format!("Running with {limits}"));

@@ -530,21 +530,30 @@ fn collect(pipe: Pipe) -> String {
 
 /// Stops a program and everything it started.
 pub fn kill_tree(pid: u32) {
-    let Ok(system) = sysinfo::System::new_all() else { return };
-    let mut family = vec![sysinfo::Pid::from_u32(pid)];
+    kill(&family(pid));
+}
+
+/// A process and everything it started, each with its start time.
+pub fn family(pid: u32) -> Vec<(sysinfo::Pid, u64)> {
+    let Ok(system) = sysinfo::System::new_all() else { return vec![] };
+    let Some(first) = system.process(sysinfo::Pid::from_u32(pid)) else { return vec![] };
+    let mut family = vec![(first.pid(), first.start_time())];
     let mut next = 0;
-    while let Some(&parent) = family.get(next) {
-        family.extend(
-            system
-                .processes()
-                .values()
-                .filter(|p| p.parent() == Some(parent) && p.thread_kind().is_none())
-                .map(|p| p.pid()),
-        );
+    while let Some(&(parent, born)) = family.get(next) {
+        let children =
+            system.processes().values().filter(|it| it.parent() == Some(parent) && it.thread_kind().is_none());
+        // Windows uses the numbers of ended programs again. A child that is older than its parent belongs to someone else.
+        family.extend(children.filter(|it| it.start_time() >= born).map(|it| (it.pid(), it.start_time())));
         next += 1;
     }
-    for pid in family {
-        if let Some(process) = system.process(pid) {
+    family
+}
+
+/// Stops these processes, but no new program that got the number of one that ended.
+pub fn kill(family: &[(sysinfo::Pid, u64)]) {
+    let Ok(system) = sysinfo::System::new_all() else { return };
+    for (pid, born) in family {
+        if let Some(process) = system.process(*pid).filter(|process| process.start_time() == *born) {
             process.kill();
         }
     }

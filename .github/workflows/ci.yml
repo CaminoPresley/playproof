@@ -46,3 +46,21 @@ jobs:
           PLAYPROOF_SYSTEM_TESTS: 1
           CARGO_TARGET_AARCH64_APPLE_DARWIN_RUNNER: sudo -E
         run: cargo test --locked --test macos_throttle -- --nocapture
+
+  # The tools playproof measures and slows games with, on real games. Needs administrator rights and a game window.
+  real-tools:
+    strategy:
+      fail-fast: false
+      matrix:
+        os: [blacksmith-4vcpu-ubuntu-2404, blacksmith-4vcpu-windows-2025]
+    runs-on: ${{ matrix.os }}
+    timeout-minutes: 20
+    defaults:
+      run:
+        shell: bash
+    steps:
+      - uses: actions/checkout@v4
+      - uses: dtolnay/rust-toolchain@stable
+      - uses: Swatinem/rust-cache@v2
+      - run: cargo build --locked
+      - run: bash .github/real-tools.sh

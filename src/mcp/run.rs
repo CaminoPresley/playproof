@@ -1,5 +1,6 @@
 //! Runs playproof for one tool call: progress while it works, and a clean stop when time is up or the client leaves.
 use super::schema::Call;
+use crate::tools;
 use anyhow::{Context as _, Result, bail};
 use rmcp::RoleServer;
 use rmcp::model::ProgressNotificationParam;
@@ -167,7 +168,8 @@ impl Drop for Progress {
 /// Asks playproof to stop, so it can undo its limits, then ends whatever is left of it and the game.
 async fn stop(child: &mut Child) {
     let Some(pid) = child.id() else { return };
-    let family = family(pid);
+    // Asked for before the parent ends and the link is lost.
+    let family = tools::family(pid);
     if let Ok(system) = sysinfo::System::new_all()
         && let Some(process) = system.process(sysinfo::Pid::from_u32(pid))
         // None where the system has no such signal (Windows): then it is ended at once.
@@ -175,27 +177,6 @@ async fn stop(child: &mut Child) {
     {
         let _ = tokio::time::timeout(GRACE, child.wait()).await;
     }
-    if let Ok(system) = sysinfo::System::new_all() {
-        for (pid, started) in family {
-            // The start time tells it from a new program that got the same number.
-            if let Some(process) = system.process(pid).filter(|process| process.start_time() == started) {
-                process.kill();
-            }
-        }
-    }
+    tools::kill(&family);
     let _ = child.kill().await;
-}
-
-/// A process and everything it started, with their start times. Asked for before the parent ends and the link is lost.
-fn family(pid: u32) -> Vec<(sysinfo::Pid, u64)> {
-    let Ok(system) = sysinfo::System::new_all() else { return vec![] };
-    let mut family = vec![sysinfo::Pid::from_u32(pid)];
-    let mut next = 0;
-    while let Some(&parent) = family.get(next) {
-        let children =
-            system.processes().values().filter(|it| it.parent() == Some(parent) && it.thread_kind().is_none());
-        family.extend(children.map(|it| it.pid()));
-        next += 1;
-    }
-    family.into_iter().filter_map(|pid| Some((pid, system.process(pid)?.start_time()))).collect()
 }

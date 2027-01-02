@@ -39,7 +39,7 @@ pub struct Game {
 
 impl Game {
     pub fn start(plan: &Plan, folder: &Path, prepare: impl FnOnce(&mut Command) -> Result<()>) -> Result<Self> {
-        let mut command = command(plan)?;
+        let mut command = command(&plan.root, &plan.settings)?;
         // The game's own words must not mix with playproof's result, and help to explain a crash.
         let output = folder.join("output.txt");
         let file = File::create(&output)?;
@@ -95,10 +95,10 @@ impl Game {
 }
 
 /// The game's program with its folder. Nothing is started yet.
-fn command(plan: &Plan) -> Result<Command> {
-    let Some((program, args)) = plan.settings.command.split_first() else { bail!("there is no game to run") };
-    let root = tools::plain(plan.root.canonicalize().with_context(|| format!("no folder {}", plan.root.display()))?);
-    let folder = plan.settings.directory.as_ref().map_or(root.clone(), |directory| root.join(directory));
+pub fn command(root: &Path, settings: &config::Bench) -> Result<Command> {
+    let Some((program, args)) = settings.command.split_first() else { bail!("there is no game to run") };
+    let root = tools::plain(root.canonicalize().with_context(|| format!("no folder {}", root.display()))?);
+    let folder = settings.directory.as_ref().map_or(root.clone(), |directory| root.join(directory));
     // The game's own folder comes first, so "game.exe" means the one in front of us. Then PATH.
     let own = [&root, &folder].into_iter().find_map(|place| which::which_in(program, Some(place), place).ok());
     let found = own.or_else(|| tools::find(program));

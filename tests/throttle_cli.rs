@@ -34,6 +34,16 @@ fn the_game_keeps_out_of_the_json_result() {
     assert_eq!(output.status.code(), Some(1));
 }
 
+/// Like `bench`, and on Windows too, where a program in the current folder is not found by its name alone.
+#[test]
+fn a_game_in_the_current_folder_is_found() {
+    let folder = tempfile::tempdir().unwrap();
+    let game = format!("my-game{}", std::env::consts::EXE_SUFFIX);
+    std::fs::copy(env!("CARGO_BIN_EXE_playproof"), folder.path().join(&game)).unwrap();
+    let output = throttle(folder.path(), "--cores 1", &[&game, "--version"]).output().unwrap();
+    assert!(output.status.success(), "{}", text(&output));
+}
+
 #[test]
 fn limits_on_the_whole_computer_need_the_flag() {
     let folder = tempfile::tempdir().unwrap();

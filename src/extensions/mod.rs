@@ -235,8 +235,8 @@ fn check(name: Option<&str>, project: Option<&Path>, ctx: &Context) -> Result<Ou
         Some(name) => vec![(name.to_string(), Extension::open(&folder, name))],
         None => manifest::all(&folder)?,
     };
-    let sample = Sample::new()?;
-    let project = game(project.unwrap_or(&sample.0))?;
+    let sample = sample()?;
+    let project = game(project.unwrap_or(sample.path()))?;
     let extensions = chosen.into_iter().map(|(name, found)| check_one(name, found, &project, ctx)).collect();
     let checks = Checks { extensions };
     ctx.print(&checks, |checks| {
@@ -282,23 +282,10 @@ fn check_one(name: String, found: Result<Extension>, project: &Project, ctx: &Co
     checked
 }
 
-/// A tiny game in the temporary folder, deleted afterwards.
-struct Sample(PathBuf);
-
-impl Sample {
-    fn new() -> Result<Self> {
-        let folder = std::env::temp_dir().join(format!("playproof-check-{}", std::process::id()));
-        std::fs::create_dir_all(&folder)?;
-        let sample = Self(folder);
-        let code =
-            "class Player {\n    // FIXME: a made-up problem for `playproof ext check`\n    void Update() { }\n}\n";
-        std::fs::write(sample.0.join("Player.cs"), code)?;
-        Ok(sample)
-    }
-}
-
-impl Drop for Sample {
-    fn drop(&mut self) {
-        let _ = std::fs::remove_dir_all(&self.0);
-    }
+/// A tiny game in a temporary folder, deleted afterwards.
+fn sample() -> Result<tempfile::TempDir> {
+    let folder = tempfile::tempdir()?;
+    let code = "class Player {\n    // FIXME: a made-up problem for `playproof ext check`\n    void Update() { }\n}\n";
+    std::fs::write(folder.path().join("Player.cs"), code)?;
+    Ok(folder)
 }

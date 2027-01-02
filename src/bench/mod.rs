@@ -19,6 +19,7 @@ use crate::throttle::{self, Limits};
 use crate::{Context, config};
 use anyhow::{Result, bail, ensure};
 pub use command::{Args, run};
+pub use play::command as command_for;
 use serde::{Deserialize, Serialize};
 pub use stats::compare;
 use std::path::PathBuf;

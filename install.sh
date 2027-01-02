@@ -2,6 +2,7 @@
 # Installs or updates playproof in ~/playproof (or $PLAYPROOF_HOME). Keeps your extensions/ and tools/.
 set -eu
 home=${PLAYPROOF_HOME:-$HOME/playproof}
+case "$home" in /*) ;; *) home=$PWD/$home ;; esac
 case "$(uname -s)-$(uname -m)" in
   Darwin-arm64) name=macos-arm64 ;;
   Darwin-x86_64) name=macos-x64 ;;
@@ -9,6 +10,11 @@ case "$(uname -s)-$(uname -m)" in
   Linux-aarch64 | Linux-arm64) name=linux-arm64 ;;
   *) echo "playproof has no build for this system. Build it from source: cargo build --release" >&2; exit 1 ;;
 esac
+# Never write into a folder that holds something else, such as a clone of the source.
+if [ -n "$(ls -A "$home" 2> /dev/null)" ] && { [ ! -x "$home/bin/playproof" ] || [ -e "$home/.git" ]; }; then
+  echo "$home already holds something that is not an installed playproof. Set PLAYPROOF_HOME to another folder." >&2
+  exit 1
+fi
 command -v unzip > /dev/null || { echo "playproof's installer needs unzip." >&2; exit 1; }
 from=${PLAYPROOF_RELEASE:-https://github.com/CaminoPresley/playproof/releases/latest/download}
 work=$(mktemp -d)

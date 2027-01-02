@@ -5,6 +5,15 @@ $ProgressPreference = 'SilentlyContinue'
 $target = if ($env:PLAYPROOF_HOME) { $env:PLAYPROOF_HOME } else { Join-Path $HOME 'playproof' }
 $from = if ($env:PLAYPROOF_RELEASE) { $env:PLAYPROOF_RELEASE } else { 'https://github.com/CaminoPresley/playproof/releases/latest/download' }
 $zip = 'playproof-windows-x64.zip'
+# Never write into a folder that holds something else, such as a clone of the source.
+$program = Join-Path $target 'bin\playproof.exe'
+if ((Test-Path $target) -and (Get-ChildItem $target -Force) -and (-not (Test-Path $program) -or (Test-Path "$target\.git"))) {
+    throw "$target already holds something that is not an installed playproof. Set PLAYPROOF_HOME to another folder."
+}
+# Windows cannot replace a running program, and half an update is worse than none.
+if (Get-Process playproof -ErrorAction SilentlyContinue | Where-Object { $_.Path -eq $program }) {
+    throw 'playproof is running, perhaps as an MCP server of your agent. Close it, then run this again.'
+}
 $work = Join-Path ([IO.Path]::GetTempPath()) ([Guid]::NewGuid())
 New-Item -ItemType Directory $work | Out-Null
 try {
