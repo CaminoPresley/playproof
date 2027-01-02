@@ -189,7 +189,8 @@ impl Metric {
             (before, after) = (mean(&old).exp(), mean(&new).exp());
             let sign = if after < before { -1.0 } else { 1.0 };
             let band = band(&old, &new);
-            let wide = band.unwrap_or_default().max((self.floor_percent / 100.0).ln_1p()) + (drift / 100.0).ln_1p();
+            let floor = (self.floor_percent / 100.0).ln_1p();
+            let wide = band.unwrap_or_default().max(floor).min(apart(&old, &new) + floor) + (drift / 100.0).ln_1p();
             noise = ((sign * wide).exp_m1() * 100.0).abs();
             gain = (after / before - 1.0) * 100.0;
             band
@@ -229,6 +230,19 @@ fn band(a: &[f64], b: &[f64]) -> Option<f64> {
     let freedom = a.len() + b.len() - 2;
     let variance = (squares(a) + squares(b)) / freedom as f64;
     Some(student(freedom) * (variance * (1.0 / a.len() as f64 + 1.0 / b.len() as f64)).sqrt())
+}
+
+/// How far apart two averages must be for every run of one side to beat every run of the other. Equal builds do that
+/// in fewer than 1 in 100 comparisons of five runs each, however wild single runs are. So one disturbed run, which
+/// makes the t-test blind, cannot hide a big change. With fewer runs chance does it too often.
+fn apart(a: &[f64], b: &[f64]) -> f64 {
+    if a.len() < 5 || b.len() < 5 {
+        return f64::MAX;
+    }
+    let (low, high) = if mean(a) < mean(b) { (a, b) } else { (b, a) };
+    let top = low.iter().copied().fold(f64::MIN, f64::max);
+    let bottom = high.iter().copied().fold(f64::MAX, f64::min);
+    (top - mean(low)) + (mean(high) - bottom)
 }
 
 /// Student's t for a two-sided chance of 0.2%. Between two entries the wider one is used.
@@ -327,6 +341,20 @@ mod tests {
         assert!((summary.fps.unwrap() - 100.0).abs() < 1e-9);
         assert_eq!(summary.failures, 1);
         assert!(summarize(&[crashed]).fps.is_some());
+    }
+
+    #[test]
+    fn one_wild_run_does_not_hide_a_big_change() {
+        let build = |ms: &[f64]| {
+            let runs: Vec<Run> = ms.iter().map(|&ms| run(vec![ms; 200])).collect();
+            Report { summary: summarize(&runs), runs, frame_source: "test".into(), notes: vec![] }
+        };
+        let fps = |a: &[f64], b: &[f64]| compare(&build(a), &build(b))[0].verdict;
+        let (slow, fast) = ([5.0, 4.8, 15.0, 4.9, 5.1], [1.8, 1.9, 1.7, 4.0, 1.8]);
+        assert_eq!(fps(&slow, &fast), Verdict::Better);
+        assert_eq!(fps(&fast, &slow), Verdict::Worse);
+        assert_eq!(fps(&slow[..4], &fast[..4]), Verdict::Same, "too few runs for that");
+        assert_eq!(fps(&slow, &[1.8, 1.9, 1.7, 4.9, 1.8]), Verdict::Same, "one run is no faster");
     }
 
     #[test]
