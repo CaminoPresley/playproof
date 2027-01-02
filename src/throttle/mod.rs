@@ -74,6 +74,7 @@ pub struct LimitArgs {
     /// CPU cores the game may use. Hyper-threads count too, but separate cores are given first
     #[arg(long)]
     pub cores: Option<u32>,
+    /// Memory the game may use, together with every program it starts
     #[arg(long, value_name = "MB")]
     pub memory: Option<u64>,
     /// Extra round-trip time, half of it each way

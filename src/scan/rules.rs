@@ -9,7 +9,7 @@ use ast_grep_core::matcher::{Matcher, MatcherExt};
 use ast_grep_core::tree_sitter::LanguageExt;
 use serde::Deserialize;
 use std::borrow::Cow;
-use std::collections::{HashMap, HashSet};
+use std::collections::HashMap;
 use std::ops::Range;
 use std::sync::LazyLock;
 
@@ -152,7 +152,7 @@ impl Rules {
         let empty = vec![];
         let table = self.by_kind.get(&lang).unwrap_or(&empty);
         let frames = Frames::find(&root, self.engine, known);
-        let (mut findings, mut unread, mut seen) = (vec![], None, HashSet::new());
+        let (mut findings, mut unread, mut seen) = (vec![], None, HashMap::new());
         for node in root.dfs() {
             let line = node.start_pos().line();
             if node.is_error() && unread.is_none() {
@@ -160,16 +160,16 @@ impl Rules {
             }
             for &index in table.get(node.kind_id() as usize).into_iter().flatten() {
                 let rule = &self.list[index];
-                // One expression can match on several levels. They all start at the same place.
-                let place = (index, node.range().start);
-                if seen.contains(&place) {
+                // One expression can match on several levels, and the outer one comes first.
+                let end = node.range().end;
+                if seen.get(&index).is_some_and(|last| end <= *last) {
                     continue;
                 }
                 let Some(found) = rule.config.matcher.match_node(node.clone()) else { continue };
                 if rule.extra.scope.is_some_and(|scope| !scope.holds(frames.pace(&node))) {
                     continue;
                 }
-                seen.insert(place);
+                seen.insert(index, end);
                 findings.push(Finding {
                     rule: rule.config.id.clone(),
                     category: rule.extra.category,
@@ -255,6 +255,7 @@ fn brackets(bytes: &[u8], start: usize, inside: usize) -> Option<Range<usize>> {
 mod tests {
     use super::*;
     use crate::scan::bevy;
+    use std::collections::HashSet;
 
     #[test]
     fn every_rule_finds_its_bad_code_and_leaves_its_good_code_alone() {
