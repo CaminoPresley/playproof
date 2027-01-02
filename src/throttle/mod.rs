@@ -183,6 +183,51 @@ pub fn real_user() -> Option<(u32, u32)> {
     root.then_some(id)
 }
 
+/// Under sudo, makes the command run as the user who called it, with that user's groups and home.
+pub fn as_real_user(command: &mut Command) -> Result<()> {
+    #[cfg(unix)]
+    if let Some((user, group)) = real_user() {
+        use std::os::unix::process::CommandExt;
+        at_home(command, user);
+        let groups = crate::tools::capture(
+            Command::new("id").args(["-G", &user.to_string()]),
+            std::time::Duration::from_secs(10),
+        )?;
+        let groups = groups.stdout.split_whitespace().map(str::parse).collect::<Result<Vec<libc::gid_t>, _>>();
+        // macOS takes 16 at most.
+        let groups: Vec<_> = groups.context("cannot read your groups")?.into_iter().take(16).collect();
+        let check = |done: libc::c_int| if done == 0 { Ok(()) } else { Err(std::io::Error::last_os_error()) };
+        // SAFETY: plain system calls, which allocate nothing between fork and exec.
+        unsafe {
+            command.pre_exec(move || {
+                check(libc::setgroups(groups.len() as _, groups.as_ptr()))?;
+                check(libc::setgid(group))?;
+                check(libc::setuid(user))
+            });
+        }
+    }
+    #[cfg(not(unix))]
+    let _ = command;
+    Ok(())
+}
+
+/// Under sudo, the variables that name the user are root's.
+#[cfg(unix)]
+fn at_home(command: &mut Command, user: u32) {
+    if cfg!(target_os = "linux") {
+        command.env("XDG_RUNTIME_DIR", format!("/run/user/{user}"));
+    }
+    // SAFETY: the entry stays valid until the next call, and is copied before that.
+    unsafe {
+        let entry = libc::getpwuid(user);
+        if !entry.is_null() {
+            let text = |text| std::ffi::CStr::from_ptr(text).to_string_lossy().into_owned();
+            let name = text((*entry).pw_name);
+            command.env("USER", &name).env("LOGNAME", &name).env("HOME", text((*entry).pw_dir));
+        }
+    }
+}
+
 impl fmt::Display for Limits {
     fn fmt(&self, f: &mut fmt::Formatter) -> fmt::Result {
         let network = self.network.clone().unwrap_or_default();
@@ -284,6 +329,7 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     limits.check()?;
     if *limits == Limits::default() {
         let name = command.get_program().to_string_lossy().into_owned();
+        as_real_user(&mut command)?;
         return Ok(Running::new(command.spawn().with_context(|| format!("cannot start {name}"))?, vec![]));
     }
     // Linux gives the game a network of its own.

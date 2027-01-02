@@ -71,8 +71,10 @@ pub fn new_failure(before: Option<&Report>, after: &Report) -> Option<String> {
         return Some("The game no longer draws frames that can be measured.".into());
     }
     let ((old_seconds, old_frames), (seconds, frames)) = (played(before)?, played(after)?);
-    // A faster game gets through a fixed number of frames sooner. One that stops sooner does less of both.
-    (seconds < old_seconds * 0.9 && (frames < old_frames * 0.9 || old_frames == 0.0)).then(|| {
+    // A faster game gets through a fixed number of frames sooner. One that leaves something out draws fewer. Frame
+    // sources miss a few at the start.
+    let same_work = before.counted_alike(after) && old_frames > 0.0 && frames >= old_frames * 0.98;
+    (seconds < old_seconds * 0.9 && !same_work).then(|| {
         format!(
             "The game ended by itself after {seconds:.1} s of the measurement, and it was {old_seconds:.1} s before. \
              It must play as long as before."
@@ -85,7 +87,7 @@ fn played(report: &Report) -> Option<(f64, f64)> {
     let good: Vec<_> = report.runs.iter().filter(|run| run.ending == Ending::Ok).collect();
     let mean = |sum: f64| sum / good.len() as f64;
     let seconds = mean(good.iter().map(|run| run.measured_seconds).sum());
-    (!good.is_empty()).then(|| (seconds, mean(good.iter().map(|run| run.frame_ms.len() as f64).sum())))
+    (!good.is_empty()).then(|| (seconds, mean(good.iter().map(|run| run.all_frames as f64).sum())))
 }
 
 fn was(before: Option<&Report>, count: usize) -> String {
@@ -127,6 +129,8 @@ mod tests {
                 ending: Ending::Ok,
                 frame_ms: vec![1000.0 / fps; (seconds * fps) as usize],
                 load_seconds: None,
+                load_source: String::new(),
+                all_frames: ((seconds + 5.0) * fps) as usize,
                 cpu_percent: None,
                 memory_peak_mb: 1.0,
                 memory_growth_mb_per_minute: None,
@@ -138,7 +142,11 @@ mod tests {
         };
         let problem = |before: &Report, after: &Report| new_failure(Some(before), after);
         assert!(problem(&report(20.0, 60.0), &report(0.1, 200.0)).unwrap().contains("ended by itself"));
-        assert!(problem(&report(20.0, 60.0), &report(10.0, 120.0)).is_none(), "the same frames in half the time");
+        assert!(problem(&report(20.0, 60.0), &report(7.5, 120.0)).is_none(), "the same frames in half the time");
+        assert!(problem(&report(20.0, 60.0), &report(17.5, 63.0)).is_some(), "the last 5% of the frames were left out");
+        let mut other = report(7.5, 120.0);
+        other.frame_source = "frame-log".into();
+        assert!(problem(&report(20.0, 60.0), &other).is_some(), "counted in another way");
         assert!(problem(&report(20.0, 60.0), &report(19.9, 30.0)).is_none(), "slower is no failure");
     }
 

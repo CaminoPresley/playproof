@@ -98,6 +98,8 @@ fn measure(plan: &bench::Plan, _: &Context) -> anyhow::Result<Report> {
         ending,
         frame_ms: vec![1000.0 / fps],
         load_seconds: None,
+        load_source: String::new(),
+        all_frames: 1,
         cpu_percent: Some(10.0),
         memory_peak_mb: 10.0,
         memory_growth_mb_per_minute: Some(0.0),

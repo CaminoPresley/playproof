@@ -8,6 +8,8 @@ out=dist/playproof
 rm -rf "$out" "dist/playproof-$name.zip"
 mkdir -p "$out/bin" "$out/extensions"
 cp "$built/$program" "$out/bin/"
+# The installers write only into a folder with this file.
+echo "playproof is installed in this folder. An update replaces everything but extensions and tools." > "$out/.playproof"
 cp AGENTS.md README.md LICENSE THIRD-PARTY-LICENSES.html build-extension.sh build-extension.ps1 "$out/"
 cp extensions/README.md "$out/extensions/"
 # The source, to read or to build: nothing in it is needed to run the program.

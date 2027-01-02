@@ -52,6 +52,9 @@ pub struct Evaluation {
     /// Findings that left the scan without being fixed, for example because their code was deleted. They still count.
     #[serde(default, skip_serializing_if = "Vec::is_empty")]
     pub carried: Vec<Finding>,
+    /// For a finding, by its id: how often its code also stands in files that scans leave out.
+    #[serde(default, skip_serializing_if = "BTreeMap::is_empty")]
+    pub unscanned_copies: BTreeMap<String, usize>,
 }
 
 /// The parts of playproof that look at a game. Tests swap them for stand-ins.
@@ -110,6 +113,7 @@ pub(crate) fn look(
         reasons: vec![],
         not_judged: vec![],
         carried: vec![],
+        unscanned_copies: BTreeMap::new(),
     };
     if let Some(problem) = build_and_test(project, config, baseline, &mut now, ctx)? {
         return Ok(rejected(now, problem));
@@ -128,10 +132,15 @@ pub(crate) fn look(
         now.reasons.push(format!("Comments hide {hidden} problem(s) from the scanners, and they still count: {list}."));
     }
     findings::add(&mut report.findings, silenced.findings);
+    let old = baseline.and_then(|before| before.scan.as_ref()).map_or(&[][..], |scan| &scan.findings);
+    let copies = unscanned_copies(report.findings.iter().chain(old), project, config)?;
     if let Some(before) = baseline {
-        let unscanned = unscanned(before, &report, project, config)?;
+        // More copies than before: the code only moved out of the scanner's sight.
+        let count = |id: &String| before.unscanned_copies.get(id).copied().unwrap_or_default();
+        let unscanned = copies.iter().filter(|(id, now)| **now > count(id)).map(|(id, _)| id.clone()).collect();
         now.carried = carry(before, &report, lost, &unscanned, silenced.comments, &silenced.files, &mut now.reasons);
     }
+    now.unscanned_copies = copies;
     now.scan = Some(report);
     // Shown next to the score. They never change it: only findings and the benchmark do.
     let (numbers, skipped) = extensions::metrics_all(project);
@@ -225,27 +234,41 @@ pub(crate) fn rejected(mut now: Evaluation, problem: String) -> Evaluation {
     now
 }
 
-/// Findings whose code is still there, in a file that scans leave out: too big now, moved to a library folder, or named
-/// like a test. Gives their ids.
-fn unscanned(before: &Evaluation, now: &scan::Report, project: &Project, config: &Config) -> Result<HashSet<String>> {
-    let Some(old) = &before.scan else { return Ok(HashSet::new()) };
-    let (gone, _) = findings::difference(&old.findings, &now.findings);
+/// For each finding whose code also stands in files that scans leave out, how often: too big, in a library folder, or
+/// named like a test.
+fn unscanned_copies<'a>(
+    findings: impl Iterator<Item = &'a Finding>,
+    project: &Project,
+    config: &Config,
+) -> Result<BTreeMap<String, usize>> {
     let files = project.files(&config.project.exclude)?;
     let scanned: HashSet<&str> =
         files.code.iter().map(|(path, _)| path).chain(&files.gml).map(String::as_str).collect();
     let read = |path: &str| crate::scan::reads(Path::new(path));
-    let left: Vec<_> = gone
-        .into_iter()
-        .filter(|old| !old.snippet.is_empty() && read(&old.file) && !scanned.contains(old.file.as_str()))
-        .collect();
-    if left.is_empty() {
-        return Ok(HashSet::new());
+    let findings: Vec<&Finding> = findings.filter(|one| !one.snippet.is_empty() && read(&one.file)).collect();
+    if findings.is_empty() {
+        return Ok(BTreeMap::new());
     }
-    let all = features::read_folder(&project.root)?;
-    let hidden = all.iter().filter(|(path, _)| read(path) && !scanned.contains(path.as_str()));
-    let lines: HashSet<&str> = hidden.flat_map(|(_, file)| file.text.lines().map(str::trim)).collect();
-    let there = |old: &&Finding| lines.iter().any(|line| line.starts_with(old.snippet.as_str()));
-    Ok(left.into_iter().filter(there).map(|old| old.id.clone()).collect())
+    let walk = ignore::WalkBuilder::new(&project.root)
+        .require_git(false)
+        .hidden(false)
+        .filter_entry(|entry| entry.file_name() != ".git")
+        .build();
+    let mut lines: Vec<String> = vec![];
+    for entry in walk.flatten().filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file())) {
+        let path = crate::tools::slashes(entry.path().strip_prefix(&project.root)?);
+        if read(&path) && !scanned.contains(path.as_str()) {
+            let text = std::fs::read(entry.path()).unwrap_or_default();
+            lines.extend(String::from_utf8_lossy(&text).lines().map(|line| line.trim().to_owned()));
+        }
+    }
+    lines.sort_unstable();
+    let count = |start: &str| {
+        let first = lines.partition_point(|line| line.as_str() < start);
+        lines[first..].iter().take_while(|line| line.starts_with(start)).count()
+    };
+    let counted = findings.into_iter().map(|one| (one.id.clone(), count(one.snippet.trim())));
+    Ok(counted.filter(|(_, count)| *count > 0).collect())
 }
 
 /// Findings of the baseline that are missing now, although nobody fixed them.
@@ -356,9 +379,10 @@ pub(crate) fn grade(
             let changes = (with.compare)(old, new);
             now.reasons.extend(changes.iter().filter_map(speed::sentence));
             faster = speed::ratio(&changes);
-            let (few, ways) = (old.runs.len().min(new.runs.len()) < 2, [&old.frame_source, &new.frame_source]);
-            let other = (ways[0] != ways[1]).then(|| format!("they came from {} before and {} now", ways[0], ways[1]));
-            if let Some(why) = other {
+            let few = old.runs.len().min(new.runs.len()) < 2;
+            if !old.counted_alike(new) {
+                let (old, new) = (&old.frame_source, &new.frame_source);
+                let why = format!("they came from {old} before and {new} now, which cannot be compared");
                 skip(&mut now, "frame times", &why);
             }
             if few {

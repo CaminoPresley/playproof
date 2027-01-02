@@ -86,7 +86,7 @@ unsafe fn set<T>(job: &OwnedHandle, class: JOBOBJECTINFOCLASS, info: &T) -> Resu
 
 fn join(job: &OwnedHandle, child: &Child) -> Result<()> {
     let done = unsafe { AssignProcessToJobObject(job.as_raw_handle(), child.as_raw_handle()) };
-    check(done != 0, "cannot put the game under its limits")
+    check(done != 0, "cannot put the program under its limits")
 }
 
 /// Cores playproof itself may use, as a bit mask.
@@ -130,14 +130,14 @@ fn resume(pid: u32) -> Result<()> {
         while more != 0 {
             if entry.th32OwnerProcessID == pid {
                 let thread = OpenThread(THREAD_SUSPEND_RESUME, 0, entry.th32ThreadID);
-                check(!thread.is_null(), "cannot open the game's thread")?;
+                check(!thread.is_null(), "cannot open the program's thread")?;
                 let thread = OwnedHandle::from_raw_handle(thread);
-                check(ResumeThread(thread.as_raw_handle()) != u32::MAX, "cannot start the game's thread")?;
+                check(ResumeThread(thread.as_raw_handle()) != u32::MAX, "cannot start the program's thread")?;
                 resumed = true;
             }
             more = Thread32Next(list.as_raw_handle(), &mut entry);
         }
-        ensure!(resumed, "the game ended before it started");
+        ensure!(resumed, "the program ended before it started");
     }
     Ok(())
 }
@@ -154,8 +154,9 @@ fn slow_network(network: &Network) -> Result<Undo> {
     let job = job(&Limits::default())?;
     let mut command = Command::new(&clumsy);
     command.args(clumsy_options(network)).current_dir(clumsy.parent().context("clumsy has no folder")?);
-    let mut child = command.spawn().context("cannot start clumsy")?;
-    if let Err(error) = join(&job, &child) {
+    // Suspended, so that playproof cannot die while clumsy runs outside the job.
+    let mut child = command.creation_flags(CREATE_SUSPENDED).spawn().context("cannot start clumsy")?;
+    if let Err(error) = join(&job, &child).and_then(|()| resume(child.id())) {
         let _ = child.kill();
         return Err(error);
     }

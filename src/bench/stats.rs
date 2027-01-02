@@ -138,7 +138,7 @@ const METRICS: [Metric; 8] = [
         name: "load_seconds",
         value: |run| run.load_seconds,
         higher_is_better: false,
-        from_frames: true,
+        from_frames: false,
         floor_percent: 5.0,
         scale: 1.0,
     },
@@ -182,9 +182,10 @@ pub fn compare(before: &Report, after: &Report) -> Vec<Change> {
     // Runs are minutes apart, and two reports may be days apart. What others take from the game changes in between,
     // and the variation between neighbouring runs does not show that.
     let others = others(before).max(others(after));
-    // Two ways to count frames do not give the same numbers, and a game must not gain by changing the way.
-    let same_way = before.frame_source == after.frame_source;
-    let changes = METRICS.iter().filter(|metric| same_way || !metric.from_frames).filter_map(|metric| {
+    let (frames, load) = (before.counted_alike(after), before.loaded_alike(after));
+    let comparable =
+        |metric: &&Metric| if metric.name == "load_seconds" { load } else { frames || !metric.from_frames };
+    let changes = METRICS.iter().filter(comparable).filter_map(|metric| {
         let old = values(&before.runs, metric.value);
         let new = values(&after.runs, metric.value);
         let drift = if metric.name.starts_with("memory") { 0.0 } else { others };
@@ -305,6 +306,8 @@ mod tests {
             ending: Ending::Ok,
             frame_ms,
             load_seconds: None,
+            load_source: String::new(),
+            all_frames: 0,
             cpu_percent: Some(50.0),
             memory_peak_mb: 200.0,
             memory_growth_mb_per_minute: Some(0.0),
@@ -379,9 +382,19 @@ mod tests {
     fn frames_counted_in_two_ways_are_not_compared() {
         let mut other = report(&[Ending::Ok; 3]);
         other.frame_source = "frame-log".into();
+        let has = |changes: &[Change], name: &str| changes.iter().any(|change| change.metric == name);
         let changes = compare(&report(&[Ending::Ok; 3]), &other);
-        assert!(changes.iter().all(|change| change.metric != "fps" && change.metric != "stutters_per_minute"));
-        assert!(changes.iter().any(|change| change.metric == "memory_peak_mb"));
+        assert!(!has(&changes, "fps") && !has(&changes, "stutters_per_minute") && has(&changes, "memory_peak_mb"));
+        // Nor when the runs of both were counted in two ways.
+        other.frame_source = "frame-log, presentmon".into();
+        assert!(!has(&compare(&other, &other), "fps"));
+        // The load time has a source of its own.
+        let mut loads = report(&[Ending::Ok; 3]);
+        loads.runs.iter_mut().for_each(|run| run.load_seconds = Some(2.0));
+        assert!(has(&compare(&loads, &loads), "load_seconds"));
+        let mut early = loads.clone();
+        early.runs[1].load_source = "frame-log".into();
+        assert!(!has(&compare(&loads, &early), "load_seconds") && has(&compare(&loads, &early), "fps"));
     }
 
     #[test]

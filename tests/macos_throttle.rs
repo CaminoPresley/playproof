@@ -2,7 +2,7 @@
 //! runs only when asked for.
 #![cfg(target_os = "macos")]
 use playproof::throttle::macos::{apply, pipes, reset, rules};
-use playproof::throttle::{Limits, Network};
+use playproof::throttle::{self, Limits, Network};
 use std::process::Command;
 use std::time::{Duration, Instant};
 
@@ -105,6 +105,24 @@ fn the_network_limit_needs_rights() {
     let limits = Limits { network: Some(slow_network()), ..Limits::default() };
     let error = apply(&limits, shell("exit")).err().expect("it worked without rights").to_string();
     assert!(error.contains("sudo"), "{error}");
+}
+
+/// Under sudo no game may run as root, whatever the limits.
+#[test]
+fn sudo_does_not_reach_the_game() {
+    let Some((user, group)) = throttle::real_user() else {
+        return eprintln!("skipped: needs sudo");
+    };
+    let home = std::env::temp_dir().join(format!("playproof-who-{}", std::process::id()));
+    for limits in [Limits::default(), Limits { cpu_percent: Some(50), ..Limits::default() }] {
+        let mut command = shell("echo $(id -u) $(id -g) $HOME; touch /var/root/x 2>/dev/null && echo still root");
+        command.stdout(std::fs::File::create(&home).unwrap());
+        assert!(throttle::apply(&limits, command).unwrap().child.wait().unwrap().success());
+        let said = std::fs::read_to_string(&home).unwrap();
+        println!("{limits}: {said}");
+        assert!(said.starts_with(&format!("{user} {group} /")) && !said.contains("root"), "{said}");
+    }
+    std::fs::remove_file(home).unwrap();
 }
 
 /// Slows down the whole computer's network for a few seconds.

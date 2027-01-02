@@ -6,7 +6,7 @@ use serde::{Deserialize, Serialize};
 use std::path::PathBuf;
 use std::process::Command;
 use std::sync::atomic::{AtomicU32, Ordering};
-use std::sync::{Mutex, Once};
+use std::sync::{Mutex, Once, PoisonError};
 use std::time::Duration;
 use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 
@@ -50,14 +50,6 @@ struct Record {
 pub struct Entry {
     path: PathBuf,
     change: Change,
-}
-
-impl Entry {
-    /// For a change that did not happen after all.
-    pub fn cross_out(self) {
-        let _ = std::fs::remove_file(&self.path);
-        std::mem::forget(self);
-    }
 }
 
 impl Drop for Entry {
@@ -138,6 +130,11 @@ fn undo_entries(wanted: impl Fn(&Record) -> bool) -> Result<Vec<String>> {
 
 /// One undoing at a time.
 static UNDOING: Mutex<()> = Mutex::new(());
+
+/// Hold this while making a change, so that Ctrl+C undoes it after it is made and not before.
+pub fn turn() -> impl Drop {
+    UNDOING.lock().unwrap_or_else(PoisonError::into_inner)
+}
 
 /// Ctrl+C and a closed terminal end the program without dropping anything, so undo from there too.
 fn undo_when_stopped() {

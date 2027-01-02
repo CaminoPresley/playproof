@@ -95,7 +95,11 @@ pub fn unasar(path: &Path, folder: &Path) -> Result<Vec<String>> {
     let mut archive = File::open(path)?;
     let mut writer = Writer { folder, files: 0, bytes: 0, left_out: vec![] };
     // Files that are too big for the archive, or must be real files, lie next to it.
-    let beside = PathBuf::from(format!("{}.unpacked", path.display()));
+    let mut name = path.file_name().context("the archive has no name")?.to_owned();
+    name.push(".unpacked");
+    let parent = path.parent().filter(|parent| !parent.as_os_str().is_empty()).unwrap_or(Path::new("."));
+    // A link, the folder itself or one in it, could lead to files that are not the game's.
+    let beside = tools::inside(parent, Path::new(&name));
     let mut waiting = vec![(String::new(), &list)];
     while let Some((name, entry)) = waiting.pop() {
         if let Some(files) = entry["files"].as_object() {
@@ -106,10 +110,10 @@ pub fn unasar(path: &Path, folder: &Path) -> Result<Vec<String>> {
             continue;
         }
         if entry["unpacked"] == true {
-            // A link could lead to a file that is not the game's.
-            let file = safe(&name).and_then(|name| tools::inside(&beside, &name));
-            if let Some(file) = file.and_then(|file| File::open(file).ok()) {
-                writer.add(&name, file)?;
+            let file = safe(&name).and_then(|name| tools::inside(beside.as_deref()?, &name));
+            match file.and_then(|file| File::open(file).ok()) {
+                Some(file) => writer.add(&name, file)?,
+                None => writer.left_out.push(name.trim_start_matches('/').into()),
             }
         } else if let (Some(offset), Some(size)) =
             (entry["offset"].as_str().and_then(|it| it.parse::<u64>().ok()), entry["size"].as_u64())

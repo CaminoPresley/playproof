@@ -19,8 +19,11 @@ pub struct Ran {
 /// Runs one line in the system's shell, in the game's folder.
 pub fn shell(line: &str, root: &Path, timeout: Option<u64>) -> Result<Ran> {
     let seconds = timeout.unwrap_or(TIMEOUT);
-    let output = tools::capture(command(line).current_dir(root), Duration::from_secs(seconds))
-        .with_context(|| format!("cannot run `{line}`"))?;
+    let mut command = command(line);
+    command.current_dir(root);
+    crate::throttle::as_real_user(&mut command)?;
+    let output =
+        tools::capture(&mut command, Duration::from_secs(seconds)).with_context(|| format!("cannot run `{line}`"))?;
     let text = COLOUR.replace_all(&format!("{}\n{}", output.stdout, output.stderr), "").into_owned();
     let problem = match output.status {
         Some(status) if status.success() => None,

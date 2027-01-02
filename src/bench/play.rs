@@ -3,7 +3,7 @@ use super::frames::{self, Frame, FrameSource};
 use super::input;
 use super::usage::{Family, Gpu, MARK, Sample};
 use super::{Ending, Plan, Run, stats};
-use crate::throttle::{self, Limits, Running};
+use crate::throttle::{self, Running};
 use crate::{config, tools};
 use anyhow::{Context as _, Result, bail};
 use std::fs::File;
@@ -55,16 +55,11 @@ impl Game {
             redirect(&mut command)?;
             prepare(&mut command)?;
         }
-        let name = command.get_program().to_string_lossy().into_owned();
         // The temporary folder has a name of its own in every run.
         let mark = folder.file_name().unwrap_or_default().to_string_lossy().into_owned();
         command.env(MARK, &mark);
         let start = Instant::now();
-        let running = if plan.limits == Limits::default() {
-            Running::new(command.spawn().with_context(|| format!("cannot start {name}"))?, vec![])
-        } else {
-            throttle::apply(&plan.limits, command)?
-        };
+        let running = throttle::apply(&plan.limits, command)?;
         let family = Family::new(running.child.id(), &mark)?;
         Ok(Self { running, family, start, output, left: false })
     }
@@ -137,14 +132,21 @@ impl Pulse {
     }
 }
 
+/// Where the game writes its frame times. Under sudo it runs as the real user, who must be able to.
+fn folder_for_the_game() -> Result<tempfile::TempDir> {
+    #[cfg(unix)]
+    if let Some((user, group)) = throttle::real_user() {
+        // Root's own folder for such things can be closed to others.
+        let folder = tempfile::tempdir_in("/tmp")?;
+        std::os::unix::fs::chown(folder.path(), Some(user), Some(group))?;
+        return Ok(folder);
+    }
+    Ok(tempfile::tempdir()?)
+}
+
 pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>) -> Result<Played> {
     let taken = gpu.and_then(Gpu::taken).unwrap_or_default();
-    let folder = tempfile::tempdir()?;
-    // Under sudo the game runs as the real user, and writes its frame times here.
-    #[cfg(unix)]
-    if let Some((user, group)) = throttle::real_user().filter(|_| plan.limits != Limits::default()) {
-        std::os::unix::fs::chown(folder.path(), Some(user), Some(group))?;
-    }
+    let folder = folder_for_the_game()?;
     let (mut sources, mut problems) = frames::sources(folder.path());
     let mut game = Game::start(plan, folder.path(), |command| {
         sources.retain_mut(|source| match source.prepare(command) {
@@ -166,7 +168,7 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
     let replay = recording.map(|recording| input::Replay::start(recording, game.family.alive.clone())).transpose()?;
 
     let mut notes = vec![];
-    let (ending, ended, samples) = watch(&mut game, &mut sources, &plan.settings, gpu, &mut notes)?;
+    let Watched { ending, ended, samples, silence } = watch(&mut game, &mut sources, &plan.settings, gpu, &mut notes)?;
     let left = game.ended()?.is_some();
     let mut spoiled = replay.and_then(|replay| replay.stop().err());
     if ending != Ending::Ok {
@@ -183,7 +185,8 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
     }
     // A source that only tells its frames at the end shows a freeze only now.
     let last = frames.last().map_or(0.0, |frame| frame.at);
-    let ending = if ending == Ending::Ok && !left && !found.live && !frames.is_empty() && ended - last >= FREEZE {
+    let quiet = if found.live { silence.is_some_and(|silence| silence >= FREEZE) } else { ended - last >= FREEZE };
+    let ending = if ending == Ending::Ok && !left && !frames.is_empty() && quiet {
         notes.push(format!("froze: no new frame for {FREEZE} s, from {last:.1} s after the start"));
         Ending::Froze
     } else {
@@ -191,7 +194,7 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
     };
 
     let settings = &plan.settings;
-    let load_seconds = found.first;
+    let (load_seconds, load_source) = found.first.unzip();
     if let Some(load) = load_seconds.filter(|&load| load > settings.warmup) {
         notes.push(format!("the first frame came after {load:.1} s, later than the warmup: raise `warmup`"));
     }
@@ -203,6 +206,8 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
         ending,
         frame_ms: frames.iter().filter(|frame| window.contains(&frame.at)).map(|frame| frame.ms).collect(),
         load_seconds,
+        load_source: load_source.unwrap_or_default().into(),
+        all_frames: frames.len(),
         cpu_percent: match (busy.first(), busy.last()) {
             (Some(first), Some(last)) if last.at > first.at => {
                 Some((last.cpu - first.cpu) / (last.at - first.at) * 100.0)
@@ -220,16 +225,27 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
     Ok(Played { run, source, notes, spoiled, others })
 }
 
-/// Follows the game until the measurement is over or the game is. Returns how and when it ended.
+struct Watched {
+    ending: Ending,
+    /// Seconds after the start.
+    ended: f64,
+    samples: Vec<Sample>,
+    /// Seconds without a frame at the end, as far as any source could tell by then.
+    silence: Option<f64>,
+}
+
+/// Follows the game until the measurement is over or the game is.
 fn watch(
     game: &mut Game,
     sources: &mut [Box<dyn FrameSource>],
     settings: &config::Bench,
     gpu: Option<&Gpu>,
     notes: &mut Vec<String>,
-) -> Result<(Ending, f64, Vec<Sample>)> {
+) -> Result<Watched> {
     let end = settings.warmup + settings.duration;
     let mut pulses: Vec<Pulse> = sources.iter().map(|_| Pulse::default()).collect();
+    // A source that tells only at the end may see frames that the others miss.
+    let wait = sources.iter_mut().any(|source| source.seen().is_none());
     let mut samples: Vec<Sample> = vec![];
     let mut hung_since = None;
     let (ending, ended) = loop {
@@ -271,8 +287,8 @@ fn watch(
             hung_since = hung.then(|| hung_since.unwrap_or(now));
         }
         if now >= settings.warmup {
-            let silence = pulses.iter().find_map(|pulse| pulse.silence(now));
-            if let Some(silence) = silence.filter(|&silence| silence >= FREEZE) {
+            let silence = silence(&pulses, now);
+            if let Some(silence) = silence.filter(|&silence| silence >= FREEZE && !wait) {
                 notes.push(format!("froze: no new frame for {FREEZE} s, from {:.1} s after the start", now - silence));
                 break (Ending::Froze, now);
             }
@@ -284,7 +300,7 @@ fn watch(
                 break (Ending::Froze, now);
             }
             // A game that just went quiet gets the time to show whether it is a freeze.
-            if now >= end && silence.is_none_or(|silence| silence < 1.0) {
+            if now >= end && silence.is_none_or(|silence| silence < 1.0 || silence >= FREEZE) {
                 break (Ending::Ok, now);
             }
         }
@@ -294,14 +310,19 @@ fn watch(
     if pulses.first().is_some_and(|pulse| pulse.in_parts) {
         notes.push("the frame log arrives in big parts, so a freeze cannot be seen: flush it after every frame".into());
     }
-    Ok((ending, ended, samples))
+    Ok(Watched { ending, ended, samples, silence: silence(&pulses, ended) })
+}
+
+/// A game is as quiet as its liveliest source: a game's own log can stop while the game draws on.
+fn silence(pulses: &[Pulse], now: f64) -> Option<f64> {
+    pulses.iter().filter_map(|pulse| pulse.silence(now)).min_by(f64::total_cmp)
 }
 
 struct Found {
     source: &'static str,
     frames: Vec<Frame>,
-    /// When the first one came, from any source that sees it.
-    first: Option<f64>,
+    /// When the first one came, and who saw it.
+    first: Option<(f64, &'static str)>,
     /// Its frames were counted while the game ran.
     live: bool,
 }
@@ -317,10 +338,11 @@ fn collect(sources: Vec<Box<dyn FrameSource>>, late: &[f64], problems: &mut Vec<
             Ok(frames) if frames.is_empty() => problems.push(format!("{name} saw no frames")),
             Ok(frames) => {
                 let frames: Vec<_> = frames.into_iter().map(|frame| Frame { at: frame.at + late, ..frame }).collect();
-                if sees_first {
-                    first = first.or(frames.first().map(|frame| frame.at));
+                let good = seconds(&frames) >= seconds(&best.frames) / 2.0;
+                if sees_first && (good || first.is_none()) {
+                    first = frames.first().map(|frame| (frame.at, name));
                 }
-                if seconds(&frames) >= seconds(&best.frames) / 2.0 {
+                if good {
                     best = Found { source: name, frames, first: None, live };
                 } else {
                     problems.push(format!("{name} missed most frames"));
@@ -335,6 +357,42 @@ fn collect(sources: Vec<Box<dyn FrameSource>>, late: &[f64], problems: &mut Vec<
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_log_that_stops_is_no_freeze_while_others_see_frames() {
+        let (mut own, mut other) = (Pulse::default(), Pulse::default());
+        for n in 1..=100 {
+            own.beat(n.min(20), n as f64 * 0.1);
+            other.beat(n, n as f64 * 0.1);
+        }
+        assert!(own.silence(10.0).unwrap() > FREEZE);
+        assert_eq!(silence(&[own, other], 10.0), Some(0.0));
+        assert_eq!(silence(&[], 10.0), None);
+    }
+
+    /// Frames as a source tells them at the end.
+    struct Told(&'static str, Vec<Frame>);
+
+    impl FrameSource for Told {
+        fn name(&self) -> &'static str {
+            self.0
+        }
+        fn finish(self: Box<Self>) -> Result<Vec<Frame>> {
+            Ok(self.1)
+        }
+    }
+
+    #[test]
+    fn the_load_time_comes_from_outside_when_it_can() {
+        let source = |name, at: f64, count: usize| -> Box<dyn FrameSource> {
+            Box::new(Told(name, (0..count).map(|n| Frame { at: at + n as f64 * 0.01, ms: 10.0 }).collect()))
+        };
+        let found = |list: Vec<Box<dyn FrameSource>>| collect(list, &[0.0, 0.0], &mut vec![]);
+        let both = found(vec![source("own", 0.5, 300), source("outside", 2.0, 200)]);
+        assert_eq!((both.source, both.first), ("outside", Some((2.0, "outside"))));
+        let blind = found(vec![source("own", 0.5, 300), source("outside", 2.0, 20)]);
+        assert_eq!((blind.source, blind.first), ("own", Some((0.5, "own"))));
+    }
 
     #[test]
     fn silence_is_a_freeze_only_when_frames_arrive_one_by_one() {

@@ -39,6 +39,10 @@ impl FrameSource for MangoHud {
 
     fn prepare(&mut self, game: &mut Command) -> Result<()> {
         std::fs::create_dir_all(&self.folder)?;
+        #[cfg(unix)]
+        if let Some((user, group)) = crate::throttle::real_user() {
+            std::os::unix::fs::chown(&self.folder, Some(user), Some(group))?;
+        }
         // Its own start script finds the right library for both Vulkan and OpenGL games.
         let mut wrapped = Command::new(&self.program);
         wrapped.arg(game.get_program()).args(game.get_args());

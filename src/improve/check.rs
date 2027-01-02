@@ -436,6 +436,7 @@ fn blocked(problem: String) -> Evaluation {
         reasons: vec![problem],
         not_judged: vec![],
         carried: vec![],
+        unscanned_copies: Default::default(),
     }
 }
 

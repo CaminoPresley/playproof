@@ -343,6 +343,8 @@ mod tests {
             ending,
             frame_ms: vec![],
             load_seconds: None,
+            load_source: String::new(),
+            all_frames: 0,
             cpu_percent: None,
             memory_peak_mb: 100.0,
             memory_growth_mb_per_minute: None,

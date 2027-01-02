@@ -55,6 +55,8 @@ fn measure(plan: &bench::Plan, _: &Context) -> anyhow::Result<Report> {
             ending: ending(word),
             frame_ms: vec![],
             load_seconds: None,
+            load_source: String::new(),
+            all_frames: 0,
             cpu_percent: Some(1.0),
             memory_peak_mb: 1.0,
             memory_growth_mb_per_minute: Some(0.0),
@@ -199,7 +201,17 @@ fn a_problem_still_counts_when_its_file_is_no_longer_scanned() {
     hide("Assets/Hud.cs", &format!("{code}//{}", "x".repeat(1024 * 1024)));
     hide("Assets/vendor/Hud.cs", code);
     hide("Assets/Tests/Hud.cs", code);
-    put("Assets/Hud.cs", "class Hud : MonoBehaviour { void Start() { } }");
+    let fixed = "class Hud : MonoBehaviour { void Start() { } }";
+    put("Assets/Hud.cs", fixed);
+    assert!(score(Some(&before)).carried.is_empty(), "a real fix counts");
+    // Only the code moved away. Its old file is still there.
+    put("Assets/vendor/Hud.cs", code);
+    let moved = score(Some(&before));
+    assert_eq!(moved.carried.len() as f64, before.metrics["findings"], "{:?}", moved.reasons);
+    // A library that had the same code all along changes nothing.
+    put("Assets/Hud.cs", code);
+    let before = score(None);
+    put("Assets/Hud.cs", fixed);
     assert!(score(Some(&before)).carried.is_empty(), "a real fix counts");
 }
 

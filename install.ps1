@@ -5,9 +5,9 @@ $ProgressPreference = 'SilentlyContinue'
 $target = if ($env:PLAYPROOF_HOME) { $env:PLAYPROOF_HOME } else { Join-Path $HOME 'playproof' }
 $from = if ($env:PLAYPROOF_RELEASE) { $env:PLAYPROOF_RELEASE } else { 'https://github.com/CaminoPresley/playproof/releases/latest/download' }
 $zip = 'playproof-windows-x64.zip'
-# Never write into a folder that holds something else, such as a clone of the source.
+# Never write into a folder that holds something else, such as a clone of the source or a shared `bin`.
 $program = Join-Path $target 'bin\playproof.exe'
-if ((Test-Path $target) -and (Get-ChildItem $target -Force) -and (-not (Test-Path $program) -or (Test-Path "$target\.git"))) {
+if ((Test-Path $target) -and (Get-ChildItem $target -Force) -and (-not (Test-Path "$target\.playproof") -or (Test-Path "$target\.git"))) {
     throw "$target already holds something that is not an installed playproof. Set PLAYPROOF_HOME to another folder."
 }
 # Windows cannot replace a running program, and half an update is worse than none.
@@ -27,6 +27,7 @@ try {
     }
     Expand-Archive "$work\$zip" $work
     New-Item -ItemType Directory -Force $target, "$target\extensions" | Out-Null
+    Copy-Item "$work\playproof\.playproof" $target -Force
     foreach ($item in Get-ChildItem "$work\playproof") {
         if ($item.Name -eq 'extensions') {
             Copy-Item "$($item.FullName)\README.md" "$target\extensions\" -Force

@@ -10,8 +10,8 @@ case "$(uname -s)-$(uname -m)" in
   Linux-aarch64 | Linux-arm64) name=linux-arm64 ;;
   *) echo "playproof has no build for this system. Build it from source: cargo build --release" >&2; exit 1 ;;
 esac
-# Never write into a folder that holds something else, such as a clone of the source.
-if [ -n "$(ls -A "$home" 2> /dev/null)" ] && { [ ! -x "$home/bin/playproof" ] || [ -e "$home/.git" ]; }; then
+# Never write into a folder that holds something else, such as a clone of the source or a shared `bin`.
+if [ -n "$(ls -A "$home" 2> /dev/null)" ] && { [ ! -f "$home/.playproof" ] || [ -e "$home/.git" ]; }; then
   echo "$home already holds something that is not an installed playproof. Set PLAYPROOF_HOME to another folder." >&2
   exit 1
 fi
@@ -27,6 +27,7 @@ grep " playproof-$name.zip\$" SHA256SUMS > wanted
 if command -v sha256sum > /dev/null; then sha256sum -c wanted > /dev/null; else shasum -a 256 -c wanted > /dev/null; fi
 unzip -q "playproof-$name.zip"
 mkdir -p "$home"
+mv playproof/.playproof "$home/"
 for item in playproof/* ; do
   part=$(basename "$item")
   if [ "$part" = extensions ]; then

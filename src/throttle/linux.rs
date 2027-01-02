@@ -35,7 +35,7 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     let root = unsafe { libc::geteuid() } == 0;
     let player = super::real_user();
     if let Some((user, _)) = player {
-        become_at_home(&mut command, user);
+        super::at_home(&mut command, user);
         std::os::unix::fs::chown(&folder.0, Some(user), None)?;
     }
     // Each undo step also runs when a later part of this function fails.
@@ -226,20 +226,6 @@ fn join_network(pid: u32) -> Result<()> {
     let output = tools::capture(command.arg(pid.to_string()), Duration::from_secs(20))?;
     ensure!(output.success(), "pasta cannot connect the game's network: {}", output.stderr.trim());
     Ok(())
-}
-
-/// Under sudo, the variables that name the user are root's.
-fn become_at_home(command: &mut Command, user: u32) {
-    command.env("XDG_RUNTIME_DIR", format!("/run/user/{user}"));
-    let Some(list) =
-        tools::capture(Command::new("getent").args(["passwd", &user.to_string()]), Duration::from_secs(10)).ok()
-    else {
-        return;
-    };
-    let fields: Vec<&str> = list.stdout.trim().split(':').collect();
-    if let [name, .., home, _shell] = &fields[..] {
-        command.env("USER", name).env("LOGNAME", name).env("HOME", home);
-    }
 }
 
 /// Finds the program the way `Command` would, before the shell hides the answer.

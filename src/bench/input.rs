@@ -43,15 +43,17 @@ const ESCAPE: u16 = 0x01;
 /// Left and right Windows key, and the menu key.
 const SYSTEM_KEYS: [u16; 3] = [0xE05B, 0xE05C, 0xE05D];
 
+/// Whether this is a key that a game can use.
+fn is_key(code: u16) -> bool {
+    let real = (1..0xFF).contains(&(code & 0xFF)) && [0, 0xE0].contains(&(code >> 8));
+    let fake_shift = code == 0xE02A; // Some keyboards send it around the arrows.
+    real && !SYSTEM_KEYS.contains(&code) && !fake_shift
+}
+
 /// Whether this is a key for the game, and not one that Windows itself acts on while `held` is down.
 pub fn for_the_game(code: u16, held: &Held) -> bool {
     let (alt, control) = (held.has(&ALT), held.has(&CONTROL));
-    let real = (1..0xFF).contains(&(code & 0xFF)) && [0, 0xE0].contains(&(code >> 8));
-    let fake_shift = code == 0xE02A; // Some keyboards send it around the arrows.
-    real && !SYSTEM_KEYS.contains(&code)
-        && !fake_shift
-        && !(code == TAB && alt)
-        && !(code == ESCAPE && (alt || control))
+    is_key(code) && !(code == TAB && alt) && !(code == ESCAPE && (alt || control))
 }
 
 /// What is wrong with a recording somebody may have edited. It must never do more than a recorder writes down.
@@ -61,11 +63,17 @@ fn wrong(events: &[Event]) -> Option<String> {
         let fine = event.at.is_finite()
             && event.at >= 0.0
             && match event.input {
-                Input::Key { code, down } => !down || for_the_game(code, &held),
+                Input::Key { code, down } => {
+                    if down {
+                        for_the_game(code, &held)
+                    } else {
+                        is_key(code)
+                    }
+                }
                 Input::Button { button, .. } => (1..=5).contains(&button),
-                Input::Wheel { amount, .. } => amount.abs() <= 32_767,
+                Input::Wheel { amount, .. } => amount.unsigned_abs() <= 32_767,
                 Input::Point { x, y } => [x, y].iter().all(|place| (0.0..=1.0).contains(place)),
-                Input::Look { dx, dy } => dx.abs() <= 32_767 && dy.abs() <= 32_767,
+                Input::Look { dx, dy } => dx.unsigned_abs() <= 32_767 && dy.unsigned_abs() <= 32_767,
             };
         held.note(event.input);
         (!fine).then(|| format!("{:?} at {} s is not an input for a game", event.input, event.at))
@@ -209,7 +217,10 @@ mod tests {
             &[key(0x1234)],
             &[Input::Button { button: 9, down: true }],
             &[Input::Point { x: 5.0, y: 0.5 }],
-            &[Input::Look { dx: i32::MIN + 1, dy: 0 }],
+            &[Input::Key { code: 0xE05B, down: false }],
+            &[Input::Key { code: 0xFFFF, down: false }],
+            &[Input::Look { dx: i32::MIN, dy: 0 }],
+            &[Input::Wheel { amount: i32::MIN, sideways: false }],
         ] {
             assert!(wrong(bad), "{bad:?}");
         }

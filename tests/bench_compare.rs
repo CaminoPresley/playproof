@@ -42,6 +42,8 @@ fn benchmark(random: &mut Random, runs: usize, speed: f64, noise: f64) -> Report
             ending: Ending::Ok,
             frame_ms,
             load_seconds: Some(load),
+            load_source: "simulated".into(),
+            all_frames: 0,
             cpu_percent: Some(cpu),
             memory_peak_mb: peak,
             memory_growth_mb_per_minute: Some(growth),

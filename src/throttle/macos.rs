@@ -12,7 +12,7 @@ use std::io::{ErrorKind, Write};
 use std::os::unix::process::CommandExt;
 use std::process::{Command, Stdio};
 use std::sync::atomic::{AtomicBool, Ordering};
-use std::sync::{Arc, Mutex, Once};
+use std::sync::{Arc, Mutex, MutexGuard, Once, PoisonError};
 use std::time::{Duration, Instant};
 
 pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
@@ -27,10 +27,8 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     if let Some(network) = network {
         let shaping = Shaping::start(network)?;
         undo.push(Box::new(move || drop(shaping)));
-        if let Some((user, group)) = super::real_user() {
-            command.uid(user).gid(group);
-        }
     }
+    super::as_real_user(&mut command)?;
     let cpu_percent = cpu_percent.filter(|&percent| percent < 100);
     let watched = cpu_percent.is_some() || memory_mb.is_some();
     if watched {
@@ -184,6 +182,8 @@ impl Shaping {
             "limiting the network changes the whole computer and needs administrator rights: run playproof with sudo"
         );
         undo_when_stopped();
+        // Held until the limit is whole, so that Ctrl+C undoes all of it.
+        let mut ours = ours();
         let busy = system("dnctl", &["list"])?;
         let taken = |number: &&str| busy.lines().any(|line| line.trim_start().starts_with(&format!("{number}:")));
         let mut journal = match std::fs::File::create_new(JOURNAL) {
@@ -196,8 +196,15 @@ impl Shaping {
             std::fs::remove_file(JOURNAL)?;
             bail!("somebody else uses the network pipe {number} on this computer, and playproof would overwrite it");
         }
-        // From here on, leaving early undoes what was done.
+        *ours = true;
+        let made = Self::make(&mut journal, pipes);
+        drop(ours);
+        // Leaving early undoes what was done.
         let shaping = Self;
+        made.map(|()| shaping)
+    }
+
+    fn make(journal: &mut std::fs::File, pipes: [String; 2]) -> Result<()> {
         journal.write_all(rules().as_bytes())?;
         journal.sync_all()?;
         for (number, settings) in PIPES.iter().zip(pipes) {
@@ -211,22 +218,37 @@ impl Shaping {
             system("pfctl", &["-s", "dummynet"])?.contains("com.apple/*"),
             "this computer's firewall rules leave out Apple's `dummynet-anchor \"com.apple/*\"`, so a network limit would do nothing"
         );
-        Ok(shaping)
+        Ok(())
     }
 }
 
-/// One undoing at a time.
-static UNDOING: Mutex<()> = Mutex::new(());
+/// Whether the limit in force is this playproof's. Locked while it is made or undone.
+fn ours() -> MutexGuard<'static, bool> {
+    static OURS: Mutex<bool> = Mutex::new(false);
+    OURS.lock().unwrap_or_else(PoisonError::into_inner)
+}
+
+/// Undoes this playproof's own limit, and never another's.
+fn undo_ours() -> MutexGuard<'static, bool> {
+    let mut ours = ours();
+    if *ours {
+        match reset() {
+            Ok(_) => *ours = false,
+            Err(error) => {
+                eprintln!("The network limit is still in force: {error:#}. Undo it with `playproof throttle --reset`.")
+            }
+        }
+    }
+    ours
+}
 
 /// Ctrl+C and a closed terminal end the program without dropping anything, so undo from there too.
 fn undo_when_stopped() {
     static ONCE: Once = Once::new();
     ONCE.call_once(|| {
         let handler = ctrlc::set_handler(|| {
-            let _turn = UNDOING.lock();
-            if let Err(error) = reset() {
-                eprintln!("The network limit is still in force: {error:#}. Undo it with `playproof throttle --reset`.");
-            }
+            // Never let go: the main program must not go on and make a new limit.
+            let _ours = undo_ours();
             std::process::exit(130);
         });
         if handler.is_err() {
@@ -237,10 +259,7 @@ fn undo_when_stopped() {
 
 impl Drop for Shaping {
     fn drop(&mut self) {
-        let _turn = UNDOING.lock();
-        if let Err(error) = reset() {
-            eprintln!("The network limit is still in force: {error:#}. Undo it with `playproof throttle --reset`.");
-        }
+        drop(undo_ours());
     }
 }
 

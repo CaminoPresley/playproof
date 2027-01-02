@@ -226,6 +226,14 @@ fn a_web_game_gives_its_own_source() {
     assert_eq!(std::fs::read_to_string(game.out().join("main.js")).unwrap(), "coins");
     assert!(!game.0.path().join("evil.js").exists());
 
+    // What lies next to the archive can be missing, or a link to somebody's other files.
+    let game = Game::new(&[("game/resources/app.asar", &app), ("private/big.js", b"secret")]);
+    #[cfg(unix)]
+    std::os::unix::fs::symlink(game.0.path().join("private"), game.path().join("resources/app.asar.unpacked")).unwrap();
+    let report = game.recover();
+    assert!(!game.out().join("big.js").exists());
+    assert!(report.skipped.iter().any(|it| it.what.contains("big.js")), "{report:?}");
+
     let broken =
         Game::new(&[("game/resources/app.asar", b"\x04\0\0\0\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff\xff")]);
     let report = broken.recover();

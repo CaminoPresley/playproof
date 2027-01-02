@@ -18,10 +18,15 @@ if [ "$(uname -s)" = Linux ]; then
   echo "== MangoHud measures vkcube"
   xvfb-run -a "$playproof" --json bench --runs 2 --warmup 3 --duration 5 -- vkcube > "$work/result.json" || true
   measured_by mangohud
+  echo "== MangoHud under sudo, where the game must not run as root"
+  # shellcheck disable=SC2016
+  xvfb-run -a sh -c 'sudo env "PATH=$PATH" "PLAYPROOF_HOME=$PLAYPROOF_HOME" "DISPLAY=$DISPLAY" "XAUTHORITY=$XAUTHORITY" \
+    "$0" --json bench --runs 1 --warmup 3 --duration 3 -- vkcube' "$playproof" > "$work/result.json" || true
+  measured_by mangohud
   echo "== Under sudo the game is slowed as the real user, not as root"
   sudo apt-get install -yq passt iproute2
-  limits=("--cpu 50" "--lag 100" "--cpu 50 --lag 100")
-  sudo modprobe sch_netem || { echo "no netem in this kernel, so without lag"; limits=("--cpu 50"); }
+  limits=("" "--cpu 50" "--lag 100" "--cpu 50 --lag 100")
+  sudo modprobe sch_netem || { echo "no netem in this kernel, so without lag"; limits=("" "--cpu 50"); }
   for limit in "${limits[@]}"; do
     # shellcheck disable=SC2016,SC2086
     sudo env "PATH=$PATH" "$playproof" throttle $limit -- \

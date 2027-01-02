@@ -237,24 +237,12 @@ fn no_build_list(project: &Project) -> Option<&'static str> {
 }
 
 fn clang_tidy(job: &Job) -> Result<Vec<Finding>> {
-    let list = BUILD_LISTS.iter().map(|name| job.project.root.join(name)).find(|path| path.exists());
-    let list = list.context("compile_commands.json is gone")?;
-    let known: Vec<Value> =
-        serde_json::from_str(&std::fs::read_to_string(&list)?).context("compile_commands.json is not valid")?;
-    let known: Vec<Value> = known.iter().filter_map(harmless).collect();
-    let known: HashSet<String> = known
-        .iter()
-        .filter_map(|entry| {
-            let file = Path::new(entry["directory"].as_str().unwrap_or_default()).join(entry["file"].as_str()?);
-            Some(job.project.relative(&tools::plain(file.canonicalize().ok()?)))
-        })
-        .collect();
+    let folder = tempfile::tempdir()?;
+    let known = safe_build_list(job.project, folder.path())?;
     let files: Vec<_> = job.files.iter().copied().filter(|file| known.contains(*file)).collect();
     if files.is_empty() {
         bail!("compile_commands.json names none of the game's files in a way playproof can read");
     }
-    let folder = tempfile::tempdir()?;
-    std::fs::write(folder.path().join("compile_commands.json"), serde_json::to_vec(&known)?)?;
     let job = Job { project: job.project, program: job.program.clone(), files, langs: job.langs.clone() };
     let checks = "-*,bugprone-*,concurrency-*,performance-*,clang-analyzer-*,-bugprone-easily-swappable-parameters,\
         -bugprone-narrowing-conversions,-bugprone-implicit-widening-of-multiplication-result,-bugprone-exception-escape,\
@@ -278,6 +266,20 @@ fn clang_tidy(job: &Job) -> Result<Vec<Finding>> {
     Ok(findings)
 }
 
+/// Writes the game's compile_commands.json into `folder`, with harmless options only. Returns the files it names.
+fn safe_build_list(project: &Project, folder: &Path) -> Result<HashSet<String>> {
+    let list = BUILD_LISTS.iter().map(|name| project.root.join(name)).find(|path| path.exists());
+    let text = std::fs::read_to_string(list.context("compile_commands.json is gone")?)?;
+    let entries: Vec<Value> = serde_json::from_str(&text).context("compile_commands.json is not valid")?;
+    let entries: Vec<Value> = entries.iter().filter_map(harmless).collect();
+    std::fs::write(folder.join("compile_commands.json"), serde_json::to_vec(&entries)?)?;
+    let name = |entry: &Value| {
+        let file = Path::new(entry["directory"].as_str().unwrap_or_default()).join(entry["file"].as_str()?);
+        Some(project.relative(&tools::plain(file.canonicalize().ok()?)))
+    };
+    Ok(entries.iter().filter_map(name).collect())
+}
+
 /// An entry of compile_commands.json with only the options that say how to read the code. Others can load a compiler
 /// plugin, which is a program, and scanning must not run the game's programs.
 fn harmless(entry: &Value) -> Option<Value> {
@@ -287,6 +289,10 @@ fn harmless(entry: &Value) -> Option<Value> {
         (_, Some(line)) => shlex::split(line)?,
         _ => return None,
     };
+    // An argument file holds the options that matter, and may hold others.
+    if words.iter().any(|word| word.starts_with('@')) {
+        return None;
+    }
     let (compiler, words) = words.split_first()?;
     let compiler = Path::new(compiler).file_name()?.to_str()?;
     let file = entry["file"].as_str().filter(|file| !file.starts_with(['-', '@']))?;
@@ -302,10 +308,6 @@ fn harmless(entry: &Value) -> Option<Value> {
         (["/I", "/D", "/U", "/FI", "/external:I"], ["/std:", "/Zc:", "/EH", "/GR", "/permissive"]);
     let (mut kept, mut words) = (vec![compiler.to_string()], words.iter());
     while let Some(word) = words.next() {
-        // An argument file holds the options that matter, and may hold others.
-        if word.starts_with('@') {
-            return None;
-        }
         // Microsoft's compiler takes both signs.
         let slashed = word.strip_prefix('-').filter(|_| microsoft).map(|rest| format!("/{rest}"));
         let slashed = slashed.as_deref().unwrap_or(word);
@@ -551,6 +553,21 @@ mod tests {
     use serde_json::json;
 
     #[test]
+    fn clang_tidy_gets_a_build_list_it_can_read() {
+        let (game, folder) = (tempfile::tempdir().unwrap(), tempfile::tempdir().unwrap());
+        std::fs::write(game.path().join("a.cpp"), "").unwrap();
+        let root = tools::plain(game.path().canonicalize().unwrap());
+        let list = json!([{ "directory": root, "file": "a.cpp", "command": "c++ -Iinc -fplugin=evil.so -c a.cpp" }]);
+        std::fs::write(root.join("compile_commands.json"), list.to_string()).unwrap();
+        let project = Project { root: root.clone(), engine: Engine::Custom, engine_version: None };
+        assert_eq!(safe_build_list(&project, folder.path()).unwrap(), HashSet::from(["a.cpp".to_owned()]));
+        let written = std::fs::read(folder.path().join("compile_commands.json")).unwrap();
+        let written: Value = serde_json::from_slice(&written).unwrap();
+        let wanted = json!([{ "directory": root, "file": "a.cpp", "arguments": ["c++", "-Iinc", "-c", "a.cpp"] }]);
+        assert_eq!(written, wanted);
+    }
+
+    #[test]
     fn only_options_that_read_code_reach_clang_tidy() {
         let kept = |command: &str| {
             let entry = harmless(&json!({ "directory": "/b", "file": "a.cpp", "command": command }))?;
@@ -567,7 +584,10 @@ mod tests {
         ] {
             assert_eq!(kept(bad).unwrap(), "clang++ -c a.cpp", "{bad}");
         }
-        assert_eq!(kept("clang++ @options.rsp -c a.cpp"), None);
+        for hidden in ["clang++ @options.rsp -c a.cpp", "clang++ -I @options.rsp -c a.cpp", "clang++ -include @a a.cpp"]
+        {
+            assert_eq!(kept(hidden), None, "{hidden}");
+        }
         assert_eq!(kept("cl.exe /Iinc -DX /std:c++20 /O2 /c a.cpp").unwrap(), "cl.exe /Iinc -DX /std:c++20 -c a.cpp");
         assert_eq!(kept("clang++ /Users/me/a.cpp").unwrap(), "clang++ -c a.cpp");
     }

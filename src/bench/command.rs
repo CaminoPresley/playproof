@@ -214,7 +214,7 @@ fn record(game: &GameArgs, output: &Path, ctx: &Context) -> Result<Outcome> {
 fn answer(before: &Report, after: &Report, changes: &[Change]) -> Answer {
     let speed = |name: &str| changes.iter().find(|change| change.metric == name).map(|change| change.verdict);
     let measured = |report: &Report| report.runs.iter().filter(|run| stats::fps(run).is_some()).count();
-    if measured(before) < 2 || measured(after) < 2 || before.frame_source != after.frame_source {
+    if measured(before) < 2 || measured(after) < 2 || !before.counted_alike(after) {
         return Answer::Unknown;
     }
     let verdicts = [speed("fps"), speed("low_1_percent_fps")];

@@ -61,6 +61,12 @@ pub struct Run {
     /// How long the game was measured after the warmup. Less than `duration` when it ended by itself.
     #[serde(default)]
     pub measured_seconds: f64,
+    /// Every frame since the start, with those of the warmup.
+    #[serde(default)]
+    pub all_frames: usize,
+    /// Who saw the first frame.
+    #[serde(default)]
+    pub load_source: String,
 }
 
 /// The middle value over all runs.
@@ -88,6 +94,21 @@ pub struct Report {
     pub frame_source: String,
     pub notes: Vec<String>,
 }
+
+impl Report {
+    /// Two ways to count frames do not give the same numbers, and a game must not gain by changing the way.
+    pub fn counted_alike(&self, other: &Self) -> bool {
+        self.frame_source == other.frame_source && !self.frame_source.contains(MIXED)
+    }
+
+    fn loaded_alike(&self, other: &Self) -> bool {
+        let mut seen = self.runs.iter().chain(&other.runs).filter(|run| run.load_seconds.is_some());
+        seen.next().is_none_or(|first| seen.all(|run| run.load_source == first.load_source))
+    }
+}
+
+/// Between the sources of a report whose runs did not all have the same one.
+const MIXED: &str = ", ";
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
@@ -167,7 +188,7 @@ pub fn measure(plan: &Plan, ctx: &Context) -> Result<Report> {
     notes.extend(stats::disturbance(&others));
     let summary = stats::summarize(&runs);
     notes.extend(summary.fps.and_then(cap));
-    Ok(Report { runs, summary, frame_source: sources.join(", "), notes })
+    Ok(Report { runs, summary, frame_source: sources.join(MIXED), notes })
 }
 
 /// The same note from every run is one note.
