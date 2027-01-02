@@ -158,7 +158,7 @@ impl Limits {
 }
 
 /// What a reader must know to trust numbers measured under these limits.
-fn warnings(limits: &Limits) -> Vec<String> {
+pub fn warnings(limits: &Limits) -> Vec<String> {
     // Measured: at 20% of one core the game stands still for up to 470 ms at a time. Linux pauses about 20 ms.
     let bursts = "Windows gives a CPU share in bursts, with pauses of up to half a second. The average FPS is right, \
                   but stutters and the slowest 1% are not the game's own.";
