@@ -1,0 +1,72 @@
+id: unreal-search-every-frame
+language: Cpp
+severity: error
+message: This searches every actor in the level, and it runs every frame.
+note: Find them once in BeginPlay, or let actors register themselves with a subsystem.
+rule:
+  any:
+    - { kind: call_expression, has: { field: function, regex: '(^|::)(GetAllActors\w*|GetActorOfClass|FindObject|FindActor\w*)(<.*>)?$' } }
+    - { kind: declaration, has: { field: type, regex: '^T(Actor|Object)(Iterator|Range)<' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "void AHero::Tick(float DeltaTime) { TArray<AActor*> Found; UGameplayStatics::GetAllActorsOfClass(GetWorld(), AFoe::StaticClass(), Found); }"
+  good:
+    - "void AHero::BeginPlay() { Super::BeginPlay(); UGameplayStatics::GetAllActorsOfClass(GetWorld(), AFoe::StaticClass(), Foes); }"
+---
+id: unreal-get-component-every-frame
+language: Cpp
+severity: info
+message: This looks up a component again every frame.
+note: Get it once in BeginPlay and keep it in a UPROPERTY field.
+rule: { kind: call_expression, has: { field: function, regex: '^(GetOwner\(\)->|this->)?(FindComponentByClass|GetComponentByClass|GetComponents)(<.*>)?$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "void AHero::Tick(float DeltaTime) { FindComponentByClass<UHealth>()->Heal(1); }"
+  good:
+    - "void AHero::BeginPlay() { Super::BeginPlay(); Health = FindComponentByClass<UHealth>(); }"
+---
+id: unreal-load-every-frame
+language: Cpp
+severity: error
+message: This loads an asset in code that runs every frame, and stops the game while it loads.
+note: Load it in BeginPlay, or ahead of time with RequestAsyncLoad.
+rule: { kind: call_expression, has: { field: function, regex: '(^|::|\.|->)(LoadObject|LoadClass|StaticLoadObject|LoadSynchronous|TryLoad)(<.*>)?$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "void AHero::Tick(float DeltaTime) { UTexture2D* Icon = LoadObject<UTexture2D>(nullptr, TEXT(\"/Game/Icon\")); }"
+  good:
+    - "void AHero::BeginPlay() { Super::BeginPlay(); Icon = IconAsset.LoadSynchronous(); }"
+---
+id: unreal-spawn-every-frame
+language: Cpp
+severity: error
+message: This spawns a new actor or effect every single frame.
+note: Spawn on a timer or an event, and reuse actors from a pool.
+rule: { kind: call_expression, has: { field: function, regex: '(^|::|\.|->)(SpawnActor|SpawnEmitterAtLocation|SpawnSystemAtLocation|SpawnSoundAtLocation|CreateWidget)(<.*>)?$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "void AHero::Tick(float DeltaTime) { GetWorld()->SpawnActor<ASmoke>(SmokeClass); }"
+  good:
+    - "void AHero::Tick(float DeltaTime) { Wait -= DeltaTime; if (Wait <= 0) { Wait = 1; GetWorld()->SpawnActor<ASmoke>(SmokeClass); } }"
+---
+id: unreal-log-every-frame
+language: Cpp
+severity: info
+message: Logging every frame is slow.
+note: Remove it, or log only when something changes.
+rule: { kind: call_expression, has: { field: function, regex: '^UE_LOG(FMT)?$|AddOnScreenDebugMessage$|^DrawDebug\w+$' } }
+metadata:
+  category: performance
+  scope: always
+  bad:
+    - "void AHero::Tick(float DeltaTime) { UE_LOG(LogTemp, Warning, TEXT(\"hp %f\"), Health); }"
+  good:
+    - "void AHero::Die() { UE_LOG(LogTemp, Warning, TEXT(\"dead\")); }"

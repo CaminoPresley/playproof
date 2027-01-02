@@ -1,0 +1,15 @@
+{
+  "engine": "bevy",
+  "problems": [
+    {"file": "src/enemies.rs", "line": 12, "category": "race", "rule": "rust-static-mut", "problem": "Changed from several threads"},
+    {"file": "src/enemies.rs", "line": 21, "category": "race", "rule": "bevy-task-dropped", "problem": "The task is dropped and stops"},
+    {"file": "src/enemies.rs", "line": 29, "category": "bug", "rule": null, "problem": "An enemy with exactly 0 health never dies"},
+    {"file": "src/enemies.rs", "line": 37, "category": "performance", "rule": "bevy-load-every-frame", "problem": "Asks for the picture each frame"},
+    {"file": "src/main.rs", "line": 30, "category": "race", "rule": "bevy-unordered-writes", "problem": "This and ship::aim write the combo in no fixed order"},
+    {"file": "src/ship.rs", "line": 27, "category": "race", "rule": "bevy-asset-read-before-loaded", "problem": "The mesh is still loading"},
+    {"file": "src/ship.rs", "line": 46, "category": "bug", "rule": "bevy-frame-rate-movement", "problem": "Turns faster with more frames"},
+    {"file": "src/ship.rs", "line": 51, "category": "bug", "rule": "bevy-single-unwrap", "problem": "Crashes when the ship is gone"},
+    {"file": "src/ship.rs", "line": 59, "category": "performance", "rule": "bevy-new-asset-every-frame", "problem": "Makes a new mesh each frame"},
+    {"file": "src/ship.rs", "line": 64, "category": "bug", "rule": "bevy-press-in-fixed-update", "problem": "Presses get lost in FixedUpdate"}
+  ]
+}

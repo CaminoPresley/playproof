@@ -1,0 +1,15 @@
+{
+  "engine": "web",
+  "problems": [
+    {"file": "src/main.js", "line": 18, "category": "bug", "rule": "web-frame-rate-movement", "problem": "Turns faster with more frames"},
+    {"file": "src/main.js", "line": 19, "category": "performance", "rule": "web-garbage-every-frame", "problem": "A new vector each frame"},
+    {"file": "src/main.js", "line": 21, "category": "performance", "rule": "web-page-search-every-frame", "problem": "Searches the page each frame"},
+    {"file": "src/main.js", "line": 33, "category": "performance", "rule": "web-load-every-frame", "problem": "Loads a picture each frame"},
+    {"file": "src/main.js", "line": 47, "category": "bug", "rule": "js-change-list-in-for-each", "problem": "The list changes while it is walked"},
+    {"file": "src/main.js", "line": 55, "category": "race", "rule": "web-draw-before-loaded", "problem": "The picture is still loading"},
+    {"file": "src/shop.js", "line": 9, "category": "race", "rule": "js-check-then-spend", "problem": "Coins are checked before the wait and taken after it"},
+    {"file": "src/shop.js", "line": 15, "category": "race", "rule": "js-async-for-each", "problem": "Nothing waits for these requests"},
+    {"file": "src/shop.js", "line": 29, "category": "bug", "rule": "js-load-adds-again", "problem": "Loading twice gives every item twice"},
+    {"file": "src/shop.js", "line": 34, "category": "bug", "rule": null, "problem": "Subtracts where it should add"}
+  ]
+}

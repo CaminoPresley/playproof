@@ -1,0 +1,182 @@
+id: bevy-asset-read-before-loaded
+language: Rust
+severity: error
+message: Assets load in the background, so `get` can still find nothing here, and unwrap then crashes the game.
+note: "Use `let Some(asset) = $ASSETS.get(..) else { return };`, or wait in a loading state."
+rule:
+  kind: call_expression
+  has:
+    field: function
+    kind: field_expression
+    all:
+      - has: { field: field, regex: '^(unwrap|expect)$' }
+      - has: { field: value, kind: call_expression, has: { field: function, kind: field_expression, all: [{ has: { field: field, regex: '^get(_mut)?$' } }, { has: { field: value, pattern: $ASSETS } }] } }
+  inside:
+    stopBy: end
+    kind: function_item
+    has:
+      field: parameters
+      has: { kind: parameter, all: [{ has: { field: pattern, pattern: $ASSETS } }, { has: { field: type, regex: '^Res(Mut)?<Assets<' } }] }
+metadata:
+  category: race
+  bad:
+    - "fn show(images: Res<Assets<Image>>, icon: Res<Icon>) { let size = images.get(&icon.0).unwrap().size(); }"
+  good:
+    - "fn show(images: Res<Assets<Image>>, icon: Res<Icon>) { let Some(image) = images.get(&icon.0) else { return }; draw(image); }"
+---
+id: bevy-task-dropped
+language: Rust
+severity: error
+message: A Bevy task stops when its handle is dropped, so this work may never finish.
+note: Keep the Task in a component or resource and poll it, or call .detach().
+rule:
+  kind: expression_statement
+  has: { kind: call_expression, has: { field: function, regex: 'TaskPool::get\(\)\s*\.spawn(_local)?$' } }
+metadata:
+  category: race
+  bad:
+    - "fn save(world: Res<Map>) { IoTaskPool::get().spawn(async move { write().await }); }"
+  good:
+    - "fn save(world: Res<Map>) { IoTaskPool::get().spawn(async move { write().await }).detach(); }"
+---
+id: bevy-single-unwrap
+language: Rust
+severity: warning
+message: This crashes the game in every frame without exactly one match, such as after the player dies.
+note: "Use `let Ok(..) = query.single() else { return };`, or the `Single` system parameter."
+rule:
+  kind: call_expression
+  has:
+    field: function
+    kind: field_expression
+    all:
+      - has: { field: field, regex: '^(unwrap|expect)$' }
+      - has: { field: value, kind: call_expression, has: { field: function, kind: field_expression, all: [{ has: { field: field, regex: '^(get_)?single(_mut)?$' } }, { has: { field: value, pattern: $QUERY } }] } }
+  inside:
+    stopBy: end
+    kind: function_item
+    has: { field: parameters, has: { kind: parameter, all: [{ has: { stopBy: end, kind: identifier, pattern: $QUERY } }, { has: { field: type, regex: '^Query<' } }] } }
+metadata:
+  category: bug
+  scope: often
+  bad:
+    - "fn main() { App::new().add_systems(Update, follow); } fn follow(players: Query<&Transform, With<Player>>) { let player = players.single().unwrap(); }"
+  good:
+    - "fn main() { App::new().add_systems(Update, follow); } fn follow(players: Query<&Transform, With<Player>>) { let Ok(player) = players.single() else { return }; }"
+---
+id: bevy-frame-rate-movement
+language: Rust
+severity: warning
+message: This moves the same distance every frame, so the game runs faster on a faster computer.
+note: "Multiply by `time.delta_secs()`, or run the system in FixedUpdate."
+rule:
+  any:
+    - { kind: compound_assignment_expr, has: { field: left, regex: '\.(translation|rotation)(\.[xyz])?$', has: { stopBy: end, kind: identifier, pattern: $T } } }
+    - { kind: call_expression, has: { field: function, regex: '\b(transform|tf)\.(rotate\w*|translate_around)$|\.rotate_(local_)?[xyz]$', has: { stopBy: end, kind: identifier, pattern: $T } } }
+  all:
+    - any:
+        # Only fixed numbers, so time cannot be in it, even when the system uses time elsewhere.
+        - regex: '(=\s*|\()-?[\d.]+(_?f32)?\)?$'
+        - not: { inside: { stopBy: end, kind: function_item, regex: '(?i)delta|\bdt\b|\bTime\b|elapsed|lerp|Accumulated|MouseMotion|MouseWheel' } }
+  inside:
+    stopBy: end
+    kind: function_item
+    all:
+      # Set from scratch each frame, and then adjusted.
+      - not: { has: { stopBy: end, any: [{ pattern: "*$T = $NEW" }, { kind: assignment_expression, has: { field: left, regex: '\.(translation|rotation)$', has: { stopBy: end, pattern: $T } } }] } }
+metadata:
+  category: bug
+  scope: render
+  bad:
+    - "fn main() { App::new().add_systems(Update, fly); } fn fly(mut birds: Query<&mut Transform, With<Bird>>) { for mut bird in &mut birds { bird.translation.x += 2.0; } }"
+    - "fn main() { App::new().add_systems(Update, fly); } fn fly(time: Res<Time>, mut birds: Query<&mut Transform, With<Bird>>) { for mut bird in &mut birds { bird.translation.x += time.delta_secs(); bird.rotate_z(0.1); } }"
+  good:
+    - "fn main() { App::new().add_systems(FixedUpdate, fly); } fn fly(mut birds: Query<&mut Transform, With<Bird>>) { for mut bird in &mut birds { bird.translation.x += 2.0; } }"
+    - "fn main() { App::new().add_systems(Update, fly); } fn fly(time: Res<Time>, mut birds: Query<&mut Transform, With<Bird>>) { for mut bird in &mut birds { bird.translation.x += 2.0 * time.delta_secs(); } }"
+    - "fn main() { App::new().add_systems(Update, fly); } fn fly(path: Res<Path>, mut birds: Query<&mut Transform, With<Bird>>) { for mut bird in &mut birds { *bird = path.at(); bird.rotation *= Quat::from_rotation_y(PI); } }"
+---
+id: bevy-press-in-fixed-update
+language: Rust
+severity: error
+message: A key press lasts one frame, and FixedUpdate does not run exactly once per frame, so presses get lost or count twice.
+note: Read the press in Update or RunFixedMainLoop, and keep it until FixedUpdate uses it.
+rule: { kind: call_expression, has: { field: function, regex: '\.(just_pressed|just_released)$' } }
+metadata:
+  category: bug
+  scope: fixed
+  bad:
+    - "fn main() { App::new().add_systems(FixedUpdate, jump); } fn jump(keys: Res<ButtonInput<KeyCode>>) { if keys.just_pressed(KeyCode::Space) { up(); } }"
+  good:
+    - "fn main() { App::new().add_systems(Update, jump); } fn jump(keys: Res<ButtonInput<KeyCode>>) { if keys.just_pressed(KeyCode::Space) { up(); } }"
+---
+id: bevy-load-every-frame
+language: Rust
+severity: warning
+message: This asks for an asset by its path every frame, and loads it again when nothing else uses it.
+note: Load it once at startup and keep the handle in a resource.
+rule:
+  any:
+    - { kind: call_expression, has: { field: function, regex: '^(asset_server|assets|server|asset_loader)\.load(::<.*>)?$' } }
+    - { kind: call_expression, has: { field: function, regex: '^(std::)?fs::(read|read_to_string|write|read_dir)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "fn main() { App::new().add_systems(Update, icon); } fn icon(asset_server: Res<AssetServer>) { let icon = asset_server.load(\"icon.png\"); }"
+  good:
+    - "fn main() { App::new().add_systems(Startup, icon); } fn icon(asset_server: Res<AssetServer>) { let icon = asset_server.load(\"icon.png\"); }"
+---
+id: bevy-new-asset-every-frame
+language: Rust
+severity: warning
+message: This makes a new mesh or material every frame, which is slow and breaks batching.
+note: Make it once and reuse its handle, or change the asset you already have.
+rule:
+  kind: call_expression
+  all:
+    - has: { field: function, has: { field: field, regex: ^add$ } }
+    - has: { field: function, has: { field: value, pattern: $ASSETS } }
+  inside:
+    stopBy: end
+    kind: function_item
+    has: { field: parameters, has: { kind: parameter, all: [{ has: { field: pattern, pattern: $ASSETS } }, { has: { field: type, regex: 'Assets<' } }] } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "fn main() { App::new().add_systems(Update, paint); } fn paint(mut materials: ResMut<Assets<StandardMaterial>>) { let red = materials.add(Color::RED); }"
+    - "fn main() { App::new().add_systems(Update, paint); } fn paint(mut m: ResMut<Assets<Mesh>>) { let ball = m.add(Sphere::new(1.0)); }"
+  good:
+    - "fn main() { App::new().add_systems(Startup, paint); } fn paint(mut materials: ResMut<Assets<StandardMaterial>>) { let red = materials.add(Color::RED); }"
+---
+id: bevy-print-every-frame
+language: Rust
+severity: info
+message: Printing every frame is slow.
+note: Remove it, or use info_once! or print only when something changes.
+rule: { kind: macro_invocation, has: { field: macro, regex: '^(println|eprintln|info|warn|error|dbg)$' } }
+metadata:
+  category: performance
+  scope: always
+  bad:
+    - "fn main() { App::new().add_systems(Update, show); } fn show(speed: Res<Speed>) { println!(\"{}\", speed.0); }"
+  good:
+    - "fn main() { App::new().add_systems(Update, show.run_if(resource_changed::<Speed>)); } fn show(speed: Res<Speed>) { println!(\"{}\", speed.0); }"
+    - "fn main() { App::new().add_systems(Update, show); } fn show(speed: Res<Speed>) { if speed.is_changed() { println!(\"{}\", speed.0); } }"
+---
+id: bevy-block-in-frame
+language: Rust
+severity: warning
+message: This stops the whole game until the work is done.
+note: "Poll the task once per frame with `block_on(poll_once(&mut task))`."
+rule:
+  kind: call_expression
+  has: { field: function, regex: '(^|::)block_on$' }
+  not: { has: { field: arguments, regex: poll_once } }
+metadata:
+  category: performance
+  scope: often
+  bad:
+    - "fn main() { App::new().add_systems(Update, get); } fn get(mut task: ResMut<Load>) { let map = block_on(&mut task.0); }"
+  good:
+    - "fn main() { App::new().add_systems(Update, get); } fn get(mut task: ResMut<Load>) { if let Some(map) = block_on(future::poll_once(&mut task.0)) { use_it(map); } }"

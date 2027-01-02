@@ -1,0 +1,19 @@
+{
+  "engine": "godot",
+  "problems": [
+    {"file": "scripts/player.gd", "line": 30, "category": "bug", "rule": "godot-frame-rate-movement", "problem": "Turns faster with more frames"},
+    {"file": "scripts/player.gd", "line": 31, "category": "performance", "rule": "godot-search-every-frame", "problem": "Searches the tree each frame"},
+    {"file": "scripts/player.gd", "line": 33, "category": "performance", "rule": "godot-print-every-frame", "problem": "Prints each frame"},
+    {"file": "scripts/player.gd", "line": 47, "category": "race", "rule": "godot-await-then-use", "problem": "The attacker may be gone after the wait"},
+    {"file": "scripts/player.gd", "line": 54, "category": "race", "rule": "godot-check-then-spend", "problem": "Coins are checked before the wait and taken after it"},
+    {"file": "scripts/player.gd", "line": 61, "category": "bug", "rule": "godot-soft-lock", "problem": "Input stays off after this return"},
+    {"file": "scripts/world.gd", "line": 12, "category": "race", "rule": "godot-thread-never-joined", "problem": "The thread is never waited for"},
+    {"file": "scripts/world.gd", "line": 20, "category": "race", "rule": "godot-scene-tree-off-main-thread", "problem": "Changes the tree from a thread"},
+    {"file": "scripts/world.gd", "line": 30, "category": "performance", "rule": "godot-load-every-frame", "problem": "Loads a file each frame"},
+    {"file": "scripts/world.gd", "line": 37, "category": "bug", "rule": "godot-change-list-in-loop", "problem": "The list changes while it is walked"},
+    {"file": "scripts/world.gd", "line": 43, "category": "bug", "rule": "godot-load-adds-again", "problem": "Loading twice gives every chest twice"},
+    {"file": "scripts/world.gd", "line": 48, "category": "race", "rule": "godot-change-scene-then-use", "problem": "The new scene is not there yet"},
+    {"file": "scripts/world.gd", "line": 53, "category": "race", "rule": "godot-server-trusts-client", "problem": "Any player can send any number"},
+    {"file": "scripts/world.gd", "line": 57, "category": "bug", "rule": null, "problem": "The boss starts with no health"}
+  ]
+}

@@ -1,0 +1,117 @@
+# GameMaker Language has no parser we can use, so these are plain-text rules (see src/scan/text.rs).
+# They lean on GameMaker's file names: Step_0.gml and Draw_0.gml run every frame.
+id: gml-make-every-frame
+severity: error
+category: bug
+message: This makes something new every frame that GameMaker never frees by itself, so memory fills up.
+note: Make it once in the Create event, and destroy it in the Clean Up event.
+files: (Step|Draw)_\d+\.gml$
+regex: '\b(ds_(list|map|grid|queue|stack|priority)_create|surface_create|buffer_create|part_(system|type|emitter)_create|sprite_add|font_add|audio_create_stream|vertex_create_buffer)\s*\('
+always-runs: true
+example-file: objects/oHero/Step_0.gml
+bad:
+  - "near = ds_list_create();\ncollision_circle_list(x, y, 50, oFoe, false, true, near, false);"
+good:
+  - "if (near == -1) near = ds_list_create();"
+  - "if (!surface_exists(view)) {\n  view = surface_create(320, 180);\n}"
+  - "// near = ds_list_create();"
+---
+id: gml-file-every-frame
+severity: error
+category: performance
+message: This reads or writes a file every frame.
+note: Do it once in the Create event, or only when something changes.
+files: (Step|Draw)_\d+\.gml$
+regex: '\b(ini_open|file_text_open_\w+|file_bin_open|game_save|game_load|buffer_save|buffer_load|json_parse|json_stringify)\s*\('
+always-runs: true
+example-file: objects/oHero/Step_0.gml
+bad:
+  - "ini_open(\"save.ini\");\nini_write_real(\"hero\", \"x\", x);\nini_close();"
+good:
+  - "if (keyboard_check_pressed(vk_f5)) {\n  ini_open(\"save.ini\");\n}"
+---
+id: gml-spawn-every-frame
+severity: error
+category: performance
+message: This makes a new instance every single frame.
+note: Use an alarm or a countdown.
+files: Step_\d+\.gml$
+regex: '\binstance_create_(layer|depth)\s*\('
+always-runs: true
+example-file: objects/oHero/Step_0.gml
+bad:
+  - "x += 2;\ninstance_create_layer(x, y, \"Effects\", oSmoke);"
+good:
+  - "if (keyboard_check(vk_space)) instance_create_layer(x, y, \"Shots\", oShot);"
+  - "if (wait > 0) exit;\ninstance_create_layer(x, y, \"Effects\", oSmoke);"
+---
+id: gml-never-freed
+severity: warning
+category: bug
+message: This data structure is made for each instance and never destroyed, so every room visit uses more memory.
+note: Destroy it in the Clean Up event, or use an array or struct, which GameMaker frees itself.
+files: Create_0\.gml$
+regex: '(?:^|[^.\w])(\w+)\s*=\s*(ds_(?:list|map|grid|queue|stack|priority))_create\s*\('
+unless-in-project: \b$2_destroy\s*\(\s*(\w+\.)?$1\b
+example-file: objects/oHero/Create_0.gml
+bad:
+  - "items = ds_list_create();"
+good:
+  - "items = ds_list_create();\n// in this test, all events share one file\nds_list_destroy(items);"
+  - "items = [];"
+---
+id: gml-surface-not-checked
+severity: error
+category: bug
+message: A surface can vanish at any time (a resized window is enough), and drawing to a missing one crashes the game.
+note: "Check `if (!surface_exists(s)) s = surface_create(w, h);` right before you draw to it."
+files: \.gml$
+regex: '\bsurface_set_target\s*\('
+unless: \bsurface_(exists|create)\s*\(
+example-file: objects/oHero/Draw_0.gml
+bad:
+  - "surface_set_target(light);\ndraw_clear(c_black);\nsurface_reset_target();"
+good:
+  - "if (!surface_exists(light)) light = surface_create(320, 180);\nsurface_set_target(light);\nsurface_reset_target();"
+  - "var s = surface_create(64, 64);\nsurface_set_target(s);\nsurface_reset_target();\nsurface_free(s);"
+---
+id: gml-any-reply
+severity: warning
+category: race
+message: This event gets the reply of every web request in the game, and nothing checks which one this is.
+note: "Keep the id that http_get returned, and compare it with `async_load[? \"id\"]`."
+files: Other_62\.gml$
+regex: \basync_load\b
+unless: async_load\s*\[\?\s*"id"|ds_map_find_value\s*\(\s*async_load\s*,\s*"id"
+example-file: objects/oShop/Other_62.gml
+bad:
+  - "prices = json_parse(async_load[? \"result\"]);"
+good:
+  - "if (async_load[? \"id\"] == request) {\n  prices = json_parse(async_load[? \"result\"]);\n}"
+---
+id: gml-room-change-then-use
+severity: error
+category: race
+message: The room changes only when this event ends, so this still happens in the old room.
+note: Do it in the new room's creation code, or in a persistent object's Room Start event.
+files: \.gml$
+regex: '\broom_(goto(_next|_previous)?|restart)\s*\([^)]*\)\s*;?\s*(?<here>(\w+\s*=\s*)?)instance_(create|find)\w*\s*\('
+example-file: objects/oDoor/Collision_oHero.gml
+bad:
+  - "room_goto(rTown);\ninstance_create_layer(10, 10, \"Hero\", oHero);"
+good:
+  - "instance_create_layer(10, 10, \"Hero\", oHero);\nroom_goto(rTown);"
+---
+id: gml-log-every-frame
+severity: info
+category: performance
+message: Logging every frame is slow.
+note: Remove it, or log only when something changes.
+files: (Step|Draw)_\d+\.gml$
+regex: '\bshow_debug_message\s*\('
+always-runs: true
+example-file: objects/oHero/Step_0.gml
+bad:
+  - "show_debug_message(x);"
+good:
+  - "if (hp <= 0) show_debug_message(\"dead\");"

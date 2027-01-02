@@ -1,0 +1,99 @@
+id: lua-remove-in-ipairs
+language: Lua
+severity: error
+message: Removing from `$LIST` while ipairs walks over it skips the next item.
+note: "Go backwards: `for i = #$LIST, 1, -1 do`."
+rule:
+  kind: function_call
+  all:
+    - has: { field: name, regex: ^table\.remove$ }
+    - has: { field: arguments, has: { nthChild: 1, pattern: $LIST } }
+  inside:
+    stopBy: end
+    kind: for_statement
+    has: { stopBy: end, kind: function_call, all: [{ has: { field: name, regex: '^i?pairs$' } }, { has: { field: arguments, has: { nthChild: 1, pattern: $LIST } } }] }
+  not: { any: [{ precedes: { stopBy: end, any: [{ kind: break_statement }, { kind: return_statement }] } }, { inside: { stopBy: { kind: for_statement }, not: { kind: for_statement }, precedes: { stopBy: end, any: [{ kind: break_statement }, { kind: return_statement }] } } }] }
+metadata:
+  category: bug
+  bad:
+    - "for i, e in ipairs(enemies) do if e.dead then table.remove(enemies, i) end end"
+  good:
+    - "for i = #enemies, 1, -1 do if enemies[i].dead then table.remove(enemies, i) end end"
+    - "for i, e in ipairs(enemies) do if e == it then table.remove(enemies, i) break end end"
+---
+id: lua-soft-lock
+language: Lua
+severity: error
+message: This early return leaves the game paused, locked or without input, because the line that restores it is skipped.
+note: Restore the value before this return.
+rule:
+  kind: return_statement
+  inside:
+    stopBy: end
+    kind: if_statement
+    any:
+      - all:
+          - follows: { stopBy: end, pattern: $FLAG = false }
+          - precedes: { stopBy: end, pattern: $FLAG = true }
+      - all:
+          - follows: { stopBy: end, pattern: $FLAG = true }
+          - precedes: { stopBy: end, pattern: $FLAG = false }
+      - all:
+          - follows: { stopBy: end, pattern: $FLAG = 0 }
+          - precedes: { stopBy: end, pattern: $FLAG = $NEW }
+    not: { has: { stopBy: end, pattern: $FLAG = $NEW } }
+constraints:
+  FLAG: { regex: '(?i)(input|control|paus|lock|busy|frozen|freeze|anchored|walkspeed|loading|transition|canmove|canact|can_move|interact|enabled|debounce|action)' }
+metadata:
+  category: bug
+  bad:
+    - "function open() game.paused = true if not menu then return end menu:show() game.paused = false end"
+    - "function trade(h) h.WalkSpeed = 0 if not ok then return end run() h.WalkSpeed = 16 end"
+  good:
+    - "function open() game.paused = true if not menu then game.paused = false return end menu:show() game.paused = false end"
+---
+id: lua-load-adds-again
+language: Lua
+severity: warning
+message: Loading adds to `$LIST` without clearing it first, so loading twice gives everything twice.
+note: Start from an empty table.
+rule:
+  any:
+    - kind: function_call
+      all:
+        - has: { field: name, regex: ^table\.insert$ }
+        - has: { field: arguments, has: { nthChild: 1, pattern: $LIST } }
+    - { kind: bracket_index_expression, regex: '\[#', has: { nthChild: 1, pattern: $LIST }, inside: { kind: variable_list } }
+  inside:
+    stopBy: end
+    any: [{ kind: for_statement }, { kind: while_statement }]
+    inside:
+      stopBy: end
+      kind: function_declaration
+      has: { field: name, regex: '(^|[.:])([Ll]oad|[Rr]estore)(_?([Gg]ame|[Ss]ave\w*|[Dd]ata|[Pp]rogress|[Ss]tate|[Ii]nventory|[Ii]tems|[Pp]layer\w*|[Pp]rofile|[Ww]orld|[Ss]lot|[Cc]heckpoint|[Ff]rom\w*))?$' }
+      not: { has: { stopBy: end, kind: assignment_statement, has: { kind: variable_list, has: { pattern: $LIST } } } }
+  not: { inside: { stopBy: end, kind: function_declaration, has: { field: name, regex: ^love\.load$ } } }
+metadata:
+  category: bug
+  bad:
+    - "function loadGame(save) for _, item in ipairs(save.items) do table.insert(inventory, item) end end"
+    - "function loadSave(s) for _, v in pairs(s.items) do items[#items + 1] = v end end"
+  good:
+    - "function loadGame(save) inventory = {} for _, item in ipairs(save.items) do table.insert(inventory, item) end end"
+    - "function Arena:restore_cards_to_pool(j) for i = 1, 4 do table.insert(pool, self.cards[i]) end end"
+    - "function loadGame(save) local all = {} for _, item in ipairs(save.items) do table.insert(all, item) end return all end"
+    - "function love.load() for i = 1, 3 do table.insert(stars, i) end end"
+---
+id: lua-print-every-frame
+language: Lua
+severity: info
+message: Printing every frame is slow.
+note: Remove it, or print only when something changes.
+rule: { kind: function_call, has: { field: name, regex: '^(print|warn)$' } }
+metadata:
+  category: performance
+  scope: always
+  bad:
+    - "function update(dt) print(x) end"
+  good:
+    - "function load() print(x) end"

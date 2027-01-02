@@ -1,0 +1,139 @@
+id: cpp-detached-thread
+language: Cpp
+severity: error
+message: This thread is cut loose while it uses data of this object, which can be gone before the thread ends.
+note: Keep the thread and join it in the destructor, or copy what it needs.
+rule:
+  kind: call_expression
+  has: { field: function, regex: '\.detach$' }
+  any:
+    - regex: '^(std::)?j?thread\s*[({]\s*\[[^\]]*(&|this)'
+    - has: { field: function, has: { field: argument, kind: identifier, pattern: $THREAD } }
+      inside:
+        stopBy: end
+        kind: compound_statement
+        has:
+          stopBy: end
+          any:
+            - { kind: declaration, regex: '^(std::)?j?thread\s+\w+\s*[({]\s*\[[^\]]*(&|this)', has: { stopBy: end, kind: identifier, pattern: $THREAD } }
+metadata:
+  category: race
+  bad:
+    - "void Game::load() { std::thread([this] { readLevel(); }).detach(); }"
+    - "void Game::load() { std::thread worker([&] { readLevel(); }); worker.detach(); }"
+  good:
+    - "void Game::load() { worker = std::thread([this] { readLevel(); }); worker.join(); }"
+    - "void Game::load(std::string path) { std::thread([path] { remove(path.c_str()); }).detach(); }"
+---
+id: cpp-change-list-in-range-for
+language: Cpp
+severity: error
+message: This changes `$LIST` while a loop walks over it, which can crash.
+note: Use std::erase_if, or loop with an iterator and use what erase returns.
+rule:
+  kind: call_expression
+  has:
+    field: function
+    kind: field_expression
+    all:
+      - has: { field: argument, pattern: $LIST }
+      - has: { field: field, regex: '^(erase|push_back|emplace_back|insert|clear|pop_back|RemoveAt|Remove|Add|Empty|RemoveAtSwap|RemoveSwap)$' }
+  inside:
+    stopBy: end
+    kind: for_range_loop
+    has: { field: right, pattern: $LIST }
+  not:
+    # The loop ends right after the change.
+    inside: { stopBy: { kind: for_range_loop }, not: { kind: for_range_loop }, precedes: { stopBy: end, any: [{ kind: break_statement }, { kind: return_statement }] } }
+metadata:
+  category: bug
+  bad:
+    - "void clean() { for (auto& e : enemies) { if (e.dead) { enemies.erase(find(e)); } } }"
+  good:
+    - "void clean() { std::erase_if(enemies, [](auto& e) { return e.dead; }); for (auto& e : enemies) { dead.push_back(e); } }"
+    - "void drop() { for (auto& e : items) { if (e.old) { items.erase(find(e)); break; } } }"
+    - "void drop() { for (auto& e : items) { if (e.old) { if (e.near) { items.erase(find(e)); } break; } } }"
+---
+id: cpp-soft-lock
+language: Cpp
+severity: error
+message: This early return leaves the game paused, locked or without input, because the line that restores it is skipped.
+note: Restore the value before this return, or use a small scope guard.
+rule:
+  kind: return_statement
+  inside:
+    stopBy: end
+    kind: if_statement
+    any:
+      - all:
+          - follows: { stopBy: end, pattern: "$FLAG = false;" }
+          - precedes: { stopBy: end, pattern: "$FLAG = true;" }
+      - all:
+          - follows: { stopBy: end, pattern: "$FLAG = true;" }
+          - precedes: { stopBy: end, pattern: "$FLAG = false;" }
+    not: { has: { stopBy: end, pattern: "$FLAG = $NEW;" } }
+constraints:
+  FLAG: { regex: '(?i)(input|control|paus|lock|busy|frozen|freeze|loading|transition|canmove|canact|can_move|interact|enabled|action)' }
+metadata:
+  category: bug
+  bad:
+    - "void Game::open() { paused = true; if (!menu) { return; } menu->show(); paused = false; }"
+  good:
+    - "void Game::open() { paused = true; if (!menu) { paused = false; return; } menu->show(); paused = false; }"
+---
+id: cpp-load-every-frame
+language: Cpp
+severity: error
+message: This loads a file in code that runs every frame.
+note: Load it once before the game loop starts and keep it.
+rule:
+  any:
+    - { kind: call_expression, has: { field: function, regex: '(^|::|\.|->)(loadFromFile|openFromFile|LoadTexture|LoadSound|LoadFont|LoadModel|LoadImage|LoadMusicStream|IMG_Load|IMG_LoadTexture|SDL_LoadBMP|TTF_OpenFont|Mix_LoadWAV|stbi_load)$' } }
+    - { kind: declaration, has: { field: type, regex: '^(std::)?(ifstream|ofstream|fstream)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "int main() { while (!WindowShouldClose()) { Texture2D hero = LoadTexture(\"hero.png\"); DrawTexture(hero, 0, 0, WHITE); } }"
+    - "void Player::update(float dt) { texture.loadFromFile(\"hero.png\"); }"
+  good:
+    - "int main() { Texture2D hero = LoadTexture(\"hero.png\"); while (!WindowShouldClose()) { DrawTexture(hero, 0, 0, WHITE); } }"
+    - "int main() { while (!WindowShouldClose()) { if (IsKeyPressed(KEY_R)) { hero = LoadTexture(\"hero.png\"); } } }"
+---
+id: cpp-print-every-frame
+language: Cpp
+severity: info
+message: Printing every frame is slow.
+note: Remove it, or print only when something changes.
+rule:
+  any:
+    - { kind: call_expression, has: { field: function, regex: '^(std::)?(printf|puts|println|print)$' } }
+    - { kind: binary_expression, regex: '^(std::)?(cout|cerr)\s*<<', not: { inside: { kind: binary_expression } } }
+metadata:
+  category: performance
+  scope: always
+  bad:
+    - "void Player::update(float dt) { std::cout << x << std::endl; }"
+  good:
+    - "void Player::load() { std::cout << x << std::endl; }"
+---
+id: cpp-sleep-in-frame
+language: Cpp
+severity: warning
+message: This stops the game while it sleeps, and sleep is not exact, so the frame rate shakes.
+note: Limit the frame rate with vsync or the engine's own setting.
+rule:
+  kind: call_expression
+  has: { field: function, regex: '^((std::)?this_thread::sleep_for|Sleep|usleep|SDL_Delay|sf::sleep|FPlatformProcess::Sleep)$' }
+  any:
+    # A frame limiter sleeps for the time that is left, never for a fixed time.
+    - regex: '\((\w+::)*(\w+\()?[\d.]+f?(ms|us|s)?\)+$'
+    - not: { inside: { stopBy: end, kind: function_definition, regex: '(?i)fps|frame_?(rate|limit|time|cap|delay|duration)' } }
+metadata:
+  category: performance
+  scope: often
+  bad:
+    - "void Game::update(float dt) { if (hit) { std::this_thread::sleep_for(50ms); } }"
+  good:
+    - "void Game::update(float dt) { auto frameTime = 16ms - used; std::this_thread::sleep_for(frameTime); }"
+    - "void Loader::work() { std::this_thread::sleep_for(50ms); }"

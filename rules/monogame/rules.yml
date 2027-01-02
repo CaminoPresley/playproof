@@ -1,0 +1,80 @@
+id: monogame-load-every-frame
+language: CSharp
+severity: error
+message: This makes or loads a graphics resource every frame, which is slow and fills graphics memory.
+note: Make it once in LoadContent and keep it in a field.
+rule:
+  any:
+    - { kind: invocation_expression, has: { field: function, regex: '\bContent\.Load(<.*>)?$|^Texture2D\.From(Stream|File)$' } }
+    - { kind: object_creation_expression, has: { field: type, regex: '^(Texture2D|RenderTarget2D|SpriteBatch|BasicEffect|VertexBuffer|IndexBuffer)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "class Game1 : Game { protected override void Draw(GameTime gameTime) { var t = Content.Load<Texture2D>(\"hero\"); } }"
+    - "class Game1 : Game { protected override void Draw(GameTime gameTime) { var b = new SpriteBatch(GraphicsDevice); } }"
+  good:
+    - "class Game1 : Game { protected override void LoadContent() { t = Content.Load<Texture2D>(\"hero\"); } }"
+---
+id: monogame-graphics-off-main-thread
+language: CSharp
+severity: warning
+message: Graphics resources are made here on another thread, which can crash or show garbage on some graphics drivers.
+note: Read the file on the thread, and make the texture back in Update.
+rule:
+  any:
+    - { kind: invocation_expression, has: { field: function, regex: '\bContent\.Load(<.*>)?$|^Texture2D\.From(Stream|File)$' } }
+    - { kind: object_creation_expression, has: { field: type, regex: '^(Texture2D|RenderTarget2D|SpriteBatch)$' } }
+  inside:
+    stopBy: end
+    kind: lambda_expression
+    inside:
+      stopBy: end
+      any:
+        - { kind: invocation_expression, has: { field: function, regex: '(Task\.Run|ThreadPool\.QueueUserWorkItem|StartNew)$' } }
+        - { kind: object_creation_expression, has: { field: type, regex: Thread$ } }
+metadata:
+  category: race
+  bad:
+    - "class Game1 : Game { void Load() { Task.Run(() => { hero = Content.Load<Texture2D>(\"hero\"); }); } }"
+  good:
+    - "class Game1 : Game { void Load() { Task.Run(() => { map = File.ReadAllText(\"map.json\"); }); } }"
+---
+id: monogame-log-every-frame
+language: CSharp
+severity: info
+message: Logging every frame is slow.
+note: Remove it, or log only when something changes.
+rule: { kind: invocation_expression, has: { field: function, regex: '^((System\.)?Diagnostics\.)?(Console|Debug|Trace)\.Write(Line)?$' } }
+metadata:
+  category: performance
+  scope: always
+  bad:
+    - "class Game1 : Game { protected override void Update(GameTime gameTime) { Console.WriteLine(x); } }"
+  good:
+    - "class Game1 : Game { protected override void Initialize() { Console.WriteLine(x); } }"
+---
+id: monogame-variable-step-movement
+language: CSharp
+severity: warning
+message: The fixed time step is off, and this moves the same distance every frame, so a faster computer plays faster.
+note: Multiply by gameTime.ElapsedGameTime.TotalSeconds.
+rule:
+  kind: assignment_expression
+  any: [{ pattern: { context: '$P += $D;', selector: assignment_expression } }, { pattern: { context: '$P -= $D;', selector: assignment_expression } }]
+  inside:
+    stopBy: end
+    kind: method_declaration
+    not: { regex: '(?i)elapsed|delta|\bdt\b' }
+    inside: { stopBy: end, kind: class_declaration, has: { stopBy: end, pattern: { context: 'IsFixedTimeStep = false;', selector: assignment_expression } } }
+constraints:
+  P: { regex: '(?i)(position|location|angle|rotation|\bpos)(\.[XY])?$|^[\w.]+\.[XYZ]$' }
+metadata:
+  category: bug
+  scope: render
+  bad:
+    - "class Game1 : Game { public Game1() { IsFixedTimeStep = false; } protected override void Update(GameTime gameTime) { position.X += speed; } }"
+    - "class Game1 : Game { public Game1() { IsFixedTimeStep = false; } protected override void Update(GameTime gameTime) { Drift(); } void Drift() { boat.Y += 0.2f; } }"
+  good:
+    - "class Game1 : Game { protected override void Update(GameTime gameTime) { position.X += speed; } }"
+    - "class Game1 : Game { public Game1() { IsFixedTimeStep = false; } protected override void Update(GameTime gameTime) { float dt = (float)gameTime.ElapsedGameTime.TotalSeconds; position.X += speed * dt; } }"

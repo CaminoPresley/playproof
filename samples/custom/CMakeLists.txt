@@ -1,0 +1,5 @@
+cmake_minimum_required(VERSION 3.20)
+project(mole CXX)
+find_package(raylib REQUIRED)
+add_executable(mole src/main.cpp src/world.cpp)
+target_link_libraries(mole raylib)

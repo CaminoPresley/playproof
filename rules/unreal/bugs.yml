@@ -1,0 +1,147 @@
+id: unreal-object-without-uproperty
+language: Cpp
+severity: error
+message: The garbage collector does not see this pointer, so the object can be deleted while `$NAME` still points to it.
+note: Put UPROPERTY() above it, or use TWeakObjectPtr when this class does not own it.
+rule:
+  kind: field_declaration
+  all:
+    - any:
+        - all:
+            - has: { field: type, kind: type_identifier, regex: '^[UA][A-Z][a-z]\w*$' }
+            - has: { field: declarator, kind: pointer_declarator, has: { stopBy: end, kind: field_identifier, pattern: $NAME } }
+        - all:
+            - has: { field: type, regex: '^(TArray|TSet)<\s*(class\s+)?[UA][A-Z][a-z]\w*\s*\*\s*>$|^TObjectPtr<' }
+            - has: { field: declarator, kind: field_identifier, pattern: $NAME }
+    - not: { follows: { kind: comment, regex: '^/\*ROPERTY' } }
+    - not: { follows: { kind: comment, follows: { kind: comment, regex: '^/\*ROPERTY' } } }
+    - not: { has: { kind: storage_class_specifier, regex: ^static$ } }
+    - not: { has: { stopBy: end, kind: function_declarator } }
+  inside:
+    kind: field_declaration_list
+    has: { kind: comment, regex: '^/\*NERATED_\w*BOD' }
+metadata:
+  category: bug
+  bad:
+    - "UCLASS()\nclass AHero : public AActor { GENERATED_BODY()\npublic:\n UStaticMesh* Mesh; };"
+    - "UCLASS()\nclass AHero : public AActor { GENERATED_BODY()\n UPROPERTY()\n int32 Gold;\n TArray<AActor*> Friends; };"
+  good:
+    - "UCLASS()\nclass GAME_API AHero : public AActor { GENERATED_BODY()\npublic:\n UPROPERTY(EditAnywhere, meta = (A = \"(b)\"))\n UStaticMesh* Mesh;\n TWeakObjectPtr<AActor> Target;\n void Hit(AActor* Other);\n UStaticMesh* GetMesh() const; };"
+    - "UCLASS()\nclass AHero : public AActor { GENERATED_BODY()\n /* Cached. UPROPERTY keeps it. */\n UPROPERTY()\n TObjectPtr<AActor> Friend;\n UPROPERTY() // note\n TObjectPtr<AActor> Foe; };"
+    - "struct FPlain { UStaticMesh* Mesh; };"
+---
+id: unreal-raw-delegate-never-removed
+language: Cpp
+severity: error
+message: This event keeps a raw pointer to this object and is never told to forget it, so it will call a deleted object.
+note: Use AddUObject or AddWeakLambda, or call RemoveAll(this) in EndPlay or the destructor.
+rule:
+  kind: call_expression
+  any:
+    - { has: { field: function, regex: '\.(AddRaw|BindRaw)$' } }
+    - { has: { field: function, regex: '\.AddLambda$' }, regex: 'AddLambda\(\s*\[[^\]]*\bthis\b' }
+  not: { inside: { stopBy: end, kind: translation_unit, regex: '\b(RemoveAll\(\s*this|\.Remove\(|->Remove\(|Unbind\()' } }
+metadata:
+  category: bug
+  bad:
+    - "void AHero::BeginPlay() { Super::BeginPlay(); FWorldDelegates::OnWorldCleanup.AddRaw(this, &AHero::Clean); }"
+  good:
+    - "void AHero::BeginPlay() { Super::BeginPlay(); Game->OnPaused.AddUObject(this, &AHero::Stop); }"
+    - "void AHero::BeginPlay() { Super::BeginPlay(); D::On.AddRaw(this, &AHero::Clean); } void AHero::EndPlay(const EEndPlayReason::Type R) { D::On.RemoveAll(this); Super::EndPlay(R); }"
+---
+id: unreal-missing-super
+language: Cpp
+severity: error
+message: The parent class's version of this function is never called, so its work is skipped.
+note: "Call `Super::$NAME(..)` in it."
+rule:
+  kind: function_definition
+  all:
+    - has:
+        field: declarator
+        kind: function_declarator
+        has: { field: declarator, kind: qualified_identifier, all: [{ has: { field: scope, regex: '^[AU][A-Z]' } }, { has: { field: name, pattern: $NAME, regex: '^(BeginPlay|EndPlay|Tick|TickComponent|PostInitializeComponents|SetupPlayerInputComponent|NativeConstruct|NativeTick|GetLifetimeReplicatedProps|PossessedBy|OnPossess)$' } }] }
+    # A ticking subsystem's parent does nothing in Tick.
+    - not: { has: { field: declarator, regex: 'Subsystem::Tick\(' } }
+    - not: { has: { stopBy: end, kind: qualified_identifier, regex: '^(Super|A\w+|U\w+)::(BeginPlay|EndPlay|Tick|TickComponent|PostInitializeComponents|SetupPlayerInputComponent|NativeConstruct|NativeTick|GetLifetimeReplicatedProps|PossessedBy|OnPossess)$', inside: { kind: call_expression } } }
+metadata:
+  category: bug
+  bad:
+    - "void AHero::BeginPlay() { Health = 100; }"
+  good:
+    - "void AHero::BeginPlay() { Super::BeginPlay(); Health = 100; }"
+    - "void FMachine::Tick(float DeltaTime) { Run(DeltaTime); }"
+    - "void UCoinSubsystem::Tick(float DeltaTime) { Run(DeltaTime); }"
+---
+id: unreal-frame-rate-movement
+language: Cpp
+severity: warning
+message: This moves the same distance every frame, so the game runs faster on a faster computer.
+note: Multiply by DeltaTime.
+rule:
+  kind: call_expression
+  any:
+    - { has: { field: function, regex: '(^|->)(AddActor(World|Local)(Offset|Rotation)|AddRelative(Location|Rotation)|AddWorld(Offset|Rotation)|AddLocal(Offset|Rotation))$' } }
+    - { has: { field: function, regex: '(^|->)SetActorLocation$' }, regex: 'GetActorLocation\(\)\s*\+' }
+  all:
+    - any:
+        - inside: { stopBy: end, kind: function_definition, not: { has: { field: body, regex: '(?i)delta|interp|\bdt\b|\bMove\w*Step' } } }
+        # Only fixed numbers, so time cannot be in it, even when the function uses time elsewhere.
+        - regex: '^[^(]*\((GetActorLocation\(\)\s*\+|F[A-Z]\w*|[\d.]+f?|[\s(),*-]|true|false)+\)$'
+metadata:
+  category: bug
+  scope: render
+  bad:
+    - "void AHero::Tick(float DeltaTime) { Turn(); } void AHero::Turn() { AddActorLocalRotation(FRotator(0, 2, 0)); }"
+    - "void AHero::Tick(float DeltaTime) { Super::Tick(DeltaTime); AddActorWorldOffset(FVector(0.f, 0.f, 0.5f)); }"
+    - "void AHero::Tick(float DeltaTime) { Super::Tick(DeltaTime); SetActorLocation(GetActorLocation() + FVector(1, 0, 0)); }"
+  good:
+    - "void AHero::Tick(float DeltaTime) { Super::Tick(DeltaTime); AddActorLocalRotation(FRotator(0, 90 * DeltaTime, 0)); }"
+---
+id: unreal-cast-not-checked
+language: Cpp
+severity: warning
+message: Cast gives a null pointer when the object is another type, and using it at once crashes the game.
+note: Keep the result, and check it before use. Use CastChecked when it can never fail.
+rule:
+  kind: field_expression
+  regex: '^Cast<'
+  all:
+    - has: { field: argument, kind: call_expression, has: { field: function, regex: '^Cast<' } }
+    - regex: '->\w+$'
+metadata:
+  category: bug
+  bad:
+    - "void AHero::Hit(AActor* Other) { Cast<AFoe>(Other)->Hurt(5); }"
+  good:
+    - "void AHero::Hit(AActor* Other) { if (AFoe* Foe = Cast<AFoe>(Other)) { Foe->Hurt(5); } CastChecked<AFoe>(Other)->Hurt(5); }"
+---
+id: unreal-soft-lock
+language: Cpp
+severity: error
+message: This early return leaves the player without input or the game paused, because the line that restores it is skipped.
+note: Restore it before this return.
+rule:
+  kind: return_statement
+  inside:
+    stopBy: end
+    kind: if_statement
+    any:
+      - all:
+          - follows: { stopBy: end, kind: expression_statement, regex: '\bDisableInput\(' }
+          - precedes: { stopBy: end, kind: expression_statement, regex: '\bEnableInput\(' }
+          - not: { regex: 'EnableInput\(' }
+      - all:
+          - follows: { stopBy: end, kind: expression_statement, regex: '\b(SetIgnoreMoveInput|SetIgnoreLookInput)\(\s*true' }
+          - precedes: { stopBy: end, kind: expression_statement, regex: '\b(SetIgnoreMoveInput|SetIgnoreLookInput|ResetIgnoreInputFlags)\(' }
+          - not: { regex: 'SetIgnore|ResetIgnore' }
+      - all:
+          - follows: { stopBy: end, kind: expression_statement, regex: '\bSetGamePaused\(.*true' }
+          - precedes: { stopBy: end, kind: expression_statement, regex: '\bSetGamePaused\(.*false' }
+          - not: { regex: SetGamePaused }
+metadata:
+  category: bug
+  bad:
+    - "void AHero::Talk() { DisableInput(PC); if (!Npc) { return; } Npc->Say(); EnableInput(PC); }"
+  good:
+    - "void AHero::Talk() { DisableInput(PC); if (!Npc) { EnableInput(PC); return; } Npc->Say(); EnableInput(PC); }"

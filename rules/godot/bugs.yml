@@ -1,0 +1,244 @@
+id: godot-soft-lock
+language: GDScript
+severity: error
+message: This early return leaves the game paused, locked or without input, because the line that restores it is skipped.
+note: Restore the value before this return.
+rule:
+  kind: return_statement
+  inside:
+    stopBy: end
+    kind: if_statement
+    any:
+      - all:
+          - follows: { stopBy: end, kind: expression_statement, has: { kind: assignment, all: [{ has: { field: left, pattern: $FLAG } }, { has: { field: right, regex: '^true$' } }] } }
+          - precedes: { stopBy: end, kind: expression_statement, has: { kind: assignment, all: [{ has: { field: left, pattern: $FLAG } }, { has: { field: right, regex: '^false$' } }] } }
+      - all:
+          - follows: { stopBy: end, kind: expression_statement, has: { kind: assignment, all: [{ has: { field: left, pattern: $FLAG } }, { has: { field: right, regex: '^(false|0|0\.0)$' } }] } }
+          - precedes: { stopBy: end, kind: expression_statement, has: { kind: assignment, all: [{ has: { field: left, pattern: $FLAG } }, { has: { field: right, not: { regex: '^(false|0|0\.0)$' } } }] } }
+      - all:
+          - follows: { stopBy: end, kind: expression_statement, regex: '^(set_process_(unhandled_)?input|set_physics_process|set_process)\(false\)$' }
+          - precedes: { stopBy: end, kind: expression_statement, regex: '^(set_process_(unhandled_)?input|set_physics_process|set_process)\(true\)$' }
+          - not: { has: { stopBy: end, kind: call, regex: '\(true\)$' } }
+    not: { has: { stopBy: end, kind: assignment, has: { field: left, pattern: $FLAG } } }
+constraints:
+  FLAG: { regex: '(?i)(time_scale|input|control|paus|lock|busy|frozen|freeze|loading|transition|can_move|can_act|interact|enabled|disabled|action)' }
+metadata:
+  category: bug
+  bad:
+    - |
+      func open():
+      	get_tree().paused = true
+      	if menu == null:
+      		return
+      	menu.show()
+      	get_tree().paused = false
+    - |
+      func cutscene():
+      	set_process_input(false)
+      	if skipped:
+      		return
+      	play()
+      	set_process_input(true)
+  good:
+    - |
+      func open():
+      	get_tree().paused = true
+      	if menu == null:
+      		get_tree().paused = false
+      		return
+      	menu.show()
+      	get_tree().paused = false
+    - |
+      func has_item():
+      	var found = false
+      	if empty:
+      		return found
+      	found = true
+---
+id: godot-frame-rate-movement
+language: GDScript
+severity: warning
+message: This moves the same distance every frame, so the game runs faster on a faster computer.
+note: Multiply by delta.
+rule:
+  any:
+    - { kind: augmented_assignment, has: { field: left, regex: '(^|\.)((global_)?position|rotation|rotation_degrees|global_rotation)(\.[xyz])?$' } }
+    - { kind: attribute_call, has: { nthChild: 1, regex: '^(rotate_[xyz]|translate_object_local|move_local_[xy])$' } }
+    - { kind: call, has: { nthChild: 1, regex: '^(translate|rotate|rotate_[xyz]|translate_object_local|move_local_[xy])$' } }
+  all:
+    - any:
+        # Only fixed numbers, so time cannot be in it, even when the function uses time elsewhere.
+        - regex: '([+-]=\s*|\()(-?[\d.]+|Vector[23]\([\d.,\s-]+\)|(deg_to_rad)\([\d.-]+\))\)?$'
+        - inside:
+            stopBy: end
+            kind: function_definition
+            # An unused delta is written `_delta`.
+            not: { has: { field: body, has: { stopBy: end, kind: identifier, regex: 'delta|^dt$' } } }
+metadata:
+  category: bug
+  scope: render
+  bad:
+    - |
+      func _process(delta):
+      	position.x += speed
+    - |
+      func _process(delta):
+      	wait -= delta
+      	rotation += 0.05
+    - |
+      func _process(delta):
+      	wait -= delta
+      	$Arrow.rotate_y(0.02)
+    - |
+      func _process(_delta):
+      	spin()
+      func spin():
+      	rotate(0.1)
+  good:
+    - |
+      func _process(delta):
+      	position.x += speed * delta
+    - |
+      func _physics_process(_delta):
+      	position.x += speed
+    - |
+      func _process(_delta):
+      	if Input.is_action_just_pressed("dash"):
+      		position.x += 50
+---
+id: godot-delta-used-twice
+language: GDScript
+severity: warning
+message: move_and_slide already uses the time step, so this velocity is multiplied by delta twice and the speed is wrong.
+note: "Leave delta out here. Only changes over time, such as `velocity.y += gravity * delta`, need it."
+rule:
+  kind: assignment
+  all:
+    - has: { field: left, regex: '^(self\.)?velocity(\.[xyz])?$' }
+    - has: { field: right, regex: '\*\s*delta\b' }
+    - not: { has: { field: right, regex: 'velocity|move_toward|lerp|gravity' } }
+  inside: { stopBy: end, kind: function_definition, regex: '\bmove_and_slide\(\)' }
+metadata:
+  category: bug
+  bad:
+    - |
+      func _physics_process(delta):
+      	velocity.x = direction * speed * delta
+      	move_and_slide()
+  good:
+    - |
+      func _physics_process(delta):
+      	velocity.x = direction * speed
+      	velocity.y += gravity * delta
+      	move_and_slide()
+    - |
+      func _physics_process(delta):
+      	velocity.x = direction * speed * delta
+      	position += velocity
+---
+id: godot-connect-every-frame
+language: GDScript
+severity: error
+message: This connects the signal again every frame, which gives an error each time or calls the function many times.
+note: Connect it once in _ready.
+rule: { kind: attribute_call, has: { nthChild: 1, regex: ^connect$ } }
+metadata:
+  category: bug
+  scope: frame
+  bad:
+    - |
+      func _process(_delta):
+      	button.pressed.connect(_on_pressed)
+  good:
+    - |
+      func _ready():
+      	button.pressed.connect(_on_pressed)
+---
+id: godot-change-list-in-loop
+language: GDScript
+severity: error
+message: This changes `$LIST` while a loop walks over it, so the loop skips items.
+note: Loop over `$LIST.duplicate()`, or go backwards with an index.
+rule:
+  kind: attribute
+  all:
+    - has: { nthChild: 1, pattern: $LIST }
+    - has: { kind: attribute_call, has: { nthChild: 1, regex: '^(erase|remove_at|pop_front|insert)$' } }
+  inside:
+    stopBy: end
+    kind: for_statement
+    has: { field: right, pattern: $LIST }
+  not:
+    inside: { stopBy: { kind: for_statement }, not: { kind: for_statement }, precedes: { stopBy: end, any: [{ kind: break_statement }, { kind: return_statement }] } }
+metadata:
+  category: bug
+  bad:
+    - |
+      func clean():
+      	for enemy in enemies:
+      		if enemy.dead:
+      			enemies.erase(enemy)
+  good:
+    - |
+      func clean():
+      	for enemy in enemies.duplicate():
+      		enemies.erase(enemy)
+    - |
+      func drop(item):
+      	for other in items:
+      		if other == item:
+      			items.erase(other)
+      			break
+    - |
+      func drop(item):
+      	for other in items:
+      		if other == item:
+      			if other.near:
+      				items.erase(other)
+      			return
+---
+id: godot-load-adds-again
+language: GDScript
+severity: warning
+message: Loading adds to `$LIST` without clearing it first, so loading twice gives everything twice.
+note: Clear the list before filling it.
+rule:
+  kind: attribute
+  all:
+    - has: { nthChild: 1, pattern: $LIST }
+    - has: { kind: attribute_call, has: { nthChild: 1, regex: '^(append|push_back)$' } }
+  inside:
+    stopBy: end
+    any: [{ kind: for_statement }, { kind: while_statement }]
+    inside:
+      stopBy: end
+      kind: function_definition
+      has: { field: name, regex: '^_?(load|restore|deserialize|from_save|apply_save)(_\w+)?$' }
+      not:
+        has:
+          stopBy: end
+          any:
+            - { kind: attribute, all: [{ has: { nthChild: 1, pattern: $LIST } }, { has: { kind: attribute_call, regex: '^(clear|resize)' } }] }
+            - { kind: assignment, has: { field: left, pattern: $LIST } }
+            - { kind: variable_statement, has: { field: name, pattern: $LIST } }
+constraints:
+  LIST: { kind: identifier }
+metadata:
+  category: bug
+  bad:
+    - |
+      func load_game(save):
+      	for item in save.items:
+      		inventory.append(item)
+  good:
+    - |
+      func load_game(save):
+      	inventory.clear()
+      	for item in save.items:
+      		inventory.append(item)
+    - |
+      func load_game(save):
+      	var all = []
+      	for item in save.items:
+      		all.append(item)
+      	return all

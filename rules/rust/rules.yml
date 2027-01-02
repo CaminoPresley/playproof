@@ -1,0 +1,54 @@
+id: rust-static-mut
+language: Rust
+severity: warning
+message: Two threads can change this `static mut` at the same time.
+note: Use an atomic, a Mutex, or a resource of the game engine.
+rule: { kind: static_item, has: { kind: mutable_specifier } }
+metadata:
+  category: race
+  bad: ["static mut SCORE: u32 = 0;"]
+  good: ["static SCORE: AtomicU32 = AtomicU32::new(0);"]
+---
+id: rust-sleep-in-frame
+language: Rust
+severity: error
+message: This stops the whole game while it sleeps.
+note: Use a timer instead.
+rule: { kind: call_expression, has: { field: function, regex: '(^|::)(thread::)?sleep$' }, not: { any: [{ inside: { kind: await_expression } }, { inside: { stopBy: end, kind: function_item, regex: '(?i)fps|frame_?(rate|limit|time|cap)' } }] } }
+metadata:
+  category: performance
+  scope: often
+  bad:
+    - "fn update(dt: f32) { if hit() { std::thread::sleep(Duration::from_millis(50)); } }"
+  good:
+    - "fn load() { std::thread::sleep(Duration::from_millis(50)); }"
+    - "fn update(next: Instant) { let limit = settings.fps_limit; std::thread::sleep(next - Instant::now()); }"
+---
+id: rust-soft-lock
+language: Rust
+severity: error
+message: This early return leaves the game paused, locked or without input, because the line that restores it is skipped.
+note: Restore the value before this return.
+rule:
+  kind: return_expression
+  inside:
+    stopBy: end
+    kind: if_expression
+    inside:
+      kind: expression_statement
+      any:
+        - all:
+            - follows: { stopBy: end, pattern: "$FLAG = false;" }
+            - precedes: { stopBy: end, pattern: "$FLAG = true;" }
+        - all:
+            - follows: { stopBy: end, pattern: "$FLAG = true;" }
+            - precedes: { stopBy: end, pattern: "$FLAG = false;" }
+      not: { has: { stopBy: end, pattern: "$FLAG = $NEW;" } }
+constraints:
+  FLAG: { regex: '(?i)(input|control|paus|lock|busy|frozen|freeze|loading|transition|can_move|can_act|interact|enabled|action)' }
+metadata:
+  category: bug
+  bad:
+    - "fn open(game: &mut Game) { game.paused = true; if game.menu.is_none() { return; } show(); game.paused = false; }"
+  good:
+    - "fn open(game: &mut Game) { game.paused = true; if game.menu.is_none() { game.paused = false; return; } show(); game.paused = false; }"

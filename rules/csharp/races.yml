@@ -1,0 +1,142 @@
+id: csharp-async-void
+language: CSharp
+severity: warning
+message: This `async void` method hides its errors, and nothing can wait for it to finish.
+note: Return Task (or UniTask, Awaitable), and await it; or catch every error inside.
+rule:
+  kind: method_declaration
+  all:
+    - has: { kind: modifier, regex: ^async$ }
+    - has: { field: returns, regex: ^void$ }
+    # Engines and events fix the signature of these.
+    - not: { has: { kind: modifier, regex: ^override$ } }
+    - not: { has: { field: name, regex: '^(Start|Awake|On[A-Z]\w*|_\w+|Update|Handle\w*|\w+_\w+)$' } }
+    - not: { has: { field: parameters, regex: EventArgs } }
+    - not: { has: { kind: try_statement, stopBy: end } }
+metadata:
+  category: race
+  bad:
+    - "class A { async void Save() { await Write(); } }"
+    - "class A { public async void LoadLevel(int id) { await Load(id); Show(); } }"
+  good:
+    - "class A { async Task Save() { await Write(); } }"
+    - "class A { public async void OnClick() { await Write(); } }"
+    - "class A { protected override async void Initialize() { await Write(); } }"
+    - "class A { async void Save() { try { await Write(); } catch (Exception e) { Log(e); } } }"
+---
+id: csharp-blocking-wait
+language: CSharp
+severity: warning
+message: This blocks the main thread until the task ends, and deadlocks when the task needs the main thread.
+note: Use await instead of .Result, .Wait() or GetResult().
+rule:
+  any:
+    - pattern: $X.GetAwaiter().GetResult()
+    - kind: member_access_expression
+      all:
+        - has: { field: name, regex: '^(Result|Wait)$' }
+        - has:
+            field: expression
+            kind: invocation_expression
+            has: { field: function, regex: '(Async|Task\.Run)(<.*>)?$' }
+  not: { inside: { stopBy: end, kind: method_declaration, has: { field: name, regex: ^Main$ } } }
+metadata:
+  category: race
+  bad:
+    - "class A { void Load() { var save = ReadAsync(path).Result; } }"
+    - "class A { void Load() { SaveAsync().Wait(); Task.Run(() => Work()).GetAwaiter().GetResult(); } }"
+  good:
+    - "class A { async Task Load() { var save = await ReadAsync(path); } }"
+    - "class A { void Show() { text = match.Result; } }"
+---
+id: csharp-save-not-awaited
+language: CSharp
+severity: warning
+message: This starts saving or loading and goes on at once, so the next line can run before it is done, and errors are lost.
+note: Await it, or keep the task and check it before the data is used or the game quits.
+rule:
+  kind: expression_statement
+  has:
+    kind: invocation_expression
+    has: { field: function, regex: '(^|\.)(Save|Load|Write|Read|Init|Fetch)\w*Async$' }
+    not: { has: { field: function, regex: '(LoadSceneAsync|LoadAssetAsync|LoadAllAssetsAsync|LoadLevelAsync|LoadFromFileAsync)$' } }
+metadata:
+  category: race
+  bad:
+    - "class A { void Quit() { SaveGameAsync(slot); Application.Quit(); } }"
+  good:
+    - "class A { async Task Quit() { await SaveGameAsync(slot); Application.Quit(); } }"
+    - "class A { void Go() { var op = store.LoadAsync(); SceneManager.LoadSceneAsync(1); } }"
+---
+id: csharp-check-then-spend
+language: CSharp
+severity: error
+message: "`$VALUE` is checked before a wait and changed after it, so doing this twice quickly passes the check twice."
+note: Take the amount first and give it back on failure, or check again after the wait.
+rule:
+  kind: assignment_expression
+  pattern: { context: '$VALUE -= $COST;', selector: assignment_expression }
+  inside:
+    stopBy: end
+    kind: expression_statement
+    follows:
+      stopBy: end
+      any: [{ kind: yield_statement }, { has: { stopBy: end, kind: await_expression } }]
+      not: { kind: local_function_statement }
+    any:
+      - inside:
+          stopBy: end
+          kind: if_statement
+          has: { field: condition, has: { stopBy: end, pattern: $VALUE } }
+      - follows:
+          stopBy: end
+          kind: if_statement
+          all:
+            - has: { field: condition, has: { stopBy: end, pattern: $VALUE } }
+            - has: { stopBy: end, any: [{ kind: return_statement }, { kind: yield_statement }] }
+          not:
+            follows:
+              stopBy: end
+              any: [{ kind: yield_statement }, { has: { stopBy: end, kind: await_expression } }]
+metadata:
+  category: race
+  bad:
+    - "class A { async Task Buy(int cost) { if (gold >= cost) { await server.Buy(id); gold -= cost; } } }"
+    - "class A { IEnumerator Buy(int cost) { if (gold < cost) { yield break; } yield return Animate(); gold -= cost; items.Add(x); } }"
+  good:
+    - "class A { async Task Buy(int cost) { if (gold >= cost) { gold -= cost; await server.Buy(id); } } }"
+    - "class A { void Buy(int cost) { if (gold >= cost) { gold -= cost; } } }"
+    - "class A { async Task Buy(int cost) { await Open(); if (gold < cost) { return; } gold -= cost; } }"
+---
+id: csharp-parallel-shared-write
+language: CSharp
+severity: error
+message: Several threads change `$LIST` at the same time, which loses items or crashes.
+note: Use a ConcurrentBag or a lock, or collect results per thread and join them after.
+rule:
+  any:
+    - { kind: invocation_expression, pattern: $LIST.Add($$$) }
+    - { kind: postfix_unary_expression, pattern: $LIST++ }
+    - { kind: assignment_expression, pattern: { context: '$LIST += $N;', selector: assignment_expression } }
+  inside:
+    stopBy: end
+    kind: lambda_expression
+    all:
+      - not: { has: { stopBy: end, kind: variable_declarator, has: { field: name, pattern: $LIST } } }
+      - not: { has: { stopBy: end, kind: lock_statement } }
+      - inside:
+          kind: argument
+          inside:
+            kind: argument_list
+            inside: { kind: invocation_expression, has: { field: function, regex: '^Parallel\.(For|ForEach)' } }
+constraints:
+  LIST: { regex: '^[A-Za-z_][\w.]*$', not: { regex: '(?i)(bag|concurrent|queue)$' } }
+metadata:
+  category: race
+  bad:
+    - "class A { void Find() { Parallel.For(0, n, i => { if (Near(i)) { hits.Add(i); } }); } }"
+    - "class A { void Count() { Parallel.ForEach(all, x => { total++; }); } }"
+  good:
+    - "class A { void Find() { Parallel.For(0, n, i => { lock (hits) { hits.Add(i); } }); } }"
+    - "class A { void Find() { Parallel.For(0, n, i => { var near = new List<int>(); near.Add(i); }); } }"
+    - "class A { void Find() { for (int i = 0; i < n; i++) { hits.Add(i); } } }"

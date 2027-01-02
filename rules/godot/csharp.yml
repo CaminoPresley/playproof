@@ -1,0 +1,109 @@
+id: godot-csharp-tree-off-main-thread
+language: CSharp
+severity: error
+message: This changes the scene tree from another thread, which can crash the game.
+note: Use CallDeferred, so the main thread does it.
+rule:
+  kind: invocation_expression
+  has: { field: function, regex: '(^|\.)(AddChild|RemoveChild|QueueFree|GetNode|GetTree|ChangeSceneToFile)(<.*>)?$' }
+  inside:
+    stopBy: end
+    any: [{ kind: lambda_expression }, { kind: anonymous_method_expression }]
+    inside:
+      stopBy: end
+      kind: invocation_expression
+      has: { field: function, regex: '(Task\.Run|WorkerThreadPool\.AddTask|StartNew)$' }
+metadata:
+  category: race
+  bad:
+    - "public partial class A : Node { void Go() { Task.Run(() => { AddChild(Build()); }); } }"
+  good:
+    - "public partial class A : Node { void Go() { Task.Run(() => { var n = Build(); CallDeferred(Node.MethodName.AddChild, n); }); } }"
+---
+id: godot-csharp-event-never-removed
+language: CSharp
+severity: warning
+message: This node listens to a long-lived event and never stops, so after it is freed the event still calls it.
+note: "Remove it in _ExitTree with `$EVENT -= ...`."
+rule:
+  kind: assignment_expression
+  pattern: { context: '$EVENT += $HANDLER;', selector: assignment_expression }
+  inside: { stopBy: end, kind: class_declaration, not: { has: { stopBy: end, pattern: { context: '$EVENT -= $OTHER;', selector: assignment_expression } } } }
+constraints:
+  EVENT: { regex: '^[A-Z]\w*\.([Ii]nstance\.)?(On[A-Z]\w*|\w+(Changed|Died|Event|Started|Ended|Paused))$' }
+  HANDLER: { kind: identifier }
+metadata:
+  category: bug
+  bad:
+    - "public partial class A : Node { public override void _Ready() { Events.ScoreChanged += Refresh; } }"
+  good:
+    - "public partial class A : Node { public override void _Ready() { Events.ScoreChanged += Refresh; } public override void _ExitTree() { Events.ScoreChanged -= Refresh; } }"
+---
+id: godot-csharp-frame-rate-movement
+language: CSharp
+severity: warning
+message: This moves the same distance every frame, so the game runs faster on a faster computer.
+note: Multiply by (float)delta.
+rule:
+  any:
+    - { kind: assignment_expression, regex: '\+=', has: { field: left, regex: '^(this\.)?((Global)?(Position|Rotation|RotationDegrees))(\.[XYZ])?$' } }
+    - { kind: invocation_expression, has: { field: function, regex: '^(Translate|Rotate|Rotate[XYZ])$' } }
+  all:
+    - any:
+        # Only fixed numbers, so time cannot be in it, even when the method uses time elsewhere.
+        - regex: '(=|\()\s*(new\s|Vector[23](\.\w+)?|[\d.]+[fd]?|[\s*+/(),-])+$'
+        - inside: { stopBy: end, kind: method_declaration, not: { has: { field: body, has: { stopBy: end, kind: identifier, regex: '(?i)delta|^dt$' } } } }
+metadata:
+  category: bug
+  scope: render
+  bad:
+    - "public partial class A : Node2D { public override void _Process(double delta) { Position += speed; } }"
+    - "public partial class A : Node2D { public override void _Process(double delta) { wait -= delta; Rotate(0.05f); } }"
+  good:
+    - "public partial class A : Node2D { public override void _Process(double delta) { Position += speed * (float)delta; } }"
+---
+id: godot-csharp-get-node-every-frame
+language: CSharp
+severity: info
+message: This looks the node up by its path every frame, and makes a little garbage each time.
+note: Get it once in _Ready and keep it in a field.
+rule:
+  kind: invocation_expression
+  has: { field: function, regex: '^GetNode(<.*>)?$' }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "public partial class A : Node { public override void _Process(double delta) { GetNode<Label>(\"Time\").Show(); } }"
+  good:
+    - "public partial class A : Node { public override void _Ready() { label = GetNode<Label>(\"Time\"); } }"
+---
+id: godot-csharp-search-every-frame
+language: CSharp
+severity: warning
+message: This searches the scene tree, or loads a file, every frame.
+note: Get it once in _Ready and keep it in a field.
+rule:
+  kind: invocation_expression
+  has: { field: function, regex: '(GetNodesInGroup|GetFirstNodeInGroup|FindChild|FindChildren|^(GD|ResourceLoader)\.Load(<.*>)?)$' }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "public partial class A : Node { public override void _Process(double delta) { var all = GetTree().GetNodesInGroup(\"enemies\"); } }"
+  good:
+    - "public partial class A : Node { public override void _Ready() { all = GetTree().GetNodesInGroup(\"enemies\"); } }"
+---
+id: godot-csharp-print-every-frame
+language: CSharp
+severity: info
+message: Printing every frame is slow.
+note: Remove it, or print only when something changes.
+rule: { kind: invocation_expression, has: { field: function, regex: '^GD\.Print\w*$' } }
+metadata:
+  category: performance
+  scope: always
+  bad:
+    - "public partial class A : Node { public override void _Process(double delta) { GD.Print(x); } }"
+  good:
+    - "public partial class A : Node { public override void _Ready() { GD.Print(x); } }"
