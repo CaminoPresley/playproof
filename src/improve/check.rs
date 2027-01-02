@@ -347,13 +347,15 @@ impl Job<'_> {
             let list = score::names(features.tests.into_iter());
             return Ok(blocked(format!("An attempt may not change or remove tests: {list}.")));
         }
+        let others = git.mentions(tree, &features.unused(), changed)?;
+        let lost = features.all_lost(&others);
         let project = (with.open)(&git.top.join(&state.game))?;
         let mut before = state.kept.evaluation.clone();
-        let seen = score::look(&project, config, Some(&before), &features.lost, with, ctx)?;
+        let seen = score::look(&project, config, Some(&before), &lost, with, ctx)?;
         if !seen.valid {
             return Ok(seen);
         }
-        let now = score::grade(seen.clone(), config, Some(&before), &features.lost, with)?;
+        let now = score::grade(seen.clone(), config, Some(&before), &lost, with)?;
 
         // The computer may be faster or slower than when the best version was measured. When speed alone decides,
         // measure the best version again, right now, and compare with that.
@@ -373,7 +375,7 @@ impl Job<'_> {
         put_swapped_back_now(git, state, &kept_tree, tree, folder)?;
         before.bench = Some(again?);
         state.kept.evaluation = before.clone();
-        score::grade(seen, config, Some(&before), &features.lost, with)
+        score::grade(seen, config, Some(&before), &lost, with)
     }
 }
 

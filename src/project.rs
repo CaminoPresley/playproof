@@ -207,7 +207,7 @@ fn is_library(folder: &Path, engine: Option<Engine>) -> bool {
         || (name == "target" && (beside("Cargo.toml") || folder.join("CACHEDIR.TAG").exists()))
 }
 
-fn is_test(path: &str, engine: Engine) -> bool {
+pub(crate) fn is_test(path: &str, engine: Engine) -> bool {
     let mut parts = path.rsplit('/');
     let file = parts.next().unwrap_or_default().to_lowercase();
     let stem = file.split('.').next().unwrap_or_default();

@@ -38,8 +38,24 @@ pub struct Loss {
 #[derive(Debug, Default)]
 pub struct Changes {
     pub lost: Vec<Loss>,
+    /// Still there, but no longer used in any file that was compared. Each with its plain name.
+    unused: Vec<(String, Loss)>,
     /// Tests inside code files that were changed or removed.
     pub tests: Vec<String>,
+}
+
+impl Changes {
+    /// The names that count as lost unless a file outside the comparison uses them.
+    pub fn unused(&self) -> Vec<&str> {
+        self.unused.iter().map(|(name, _)| name.as_str()).collect()
+    }
+
+    /// Everything lost, when `others` are the files outside the comparison that mention an unused name.
+    pub fn all_lost(self, others: &Files) -> Vec<Loss> {
+        let used = uses(others);
+        let unused = self.unused.into_iter().filter(|(name, _)| !used.contains_key(name.as_str()));
+        self.lost.into_iter().chain(unused.map(|(_, loss)| loss)).collect()
+    }
 }
 
 const SCENES: &[&str] = &["tscn", "scn", "escn", "unity", "prefab", "umap", "rbxl", "rbxlx", "yy", "tmx", "ldtk"];
@@ -223,6 +239,7 @@ fn code(before: &Files, after: &Files, changes: &mut Changes) {
         by_name.values().flatten().map(|symbol| (symbol.kind, symbol.words.clone())).collect();
     gained.extend(pairs.iter().filter_map(|(_, was, now)| now.map(|now| (now.kind, minus(&now.words, &was.words)))));
 
+    let (used_before, used_now) = (uses(before), uses(after));
     let mut lost_types: Vec<String> = vec![];
     for (path, was, now) in pairs {
         if was.test {
@@ -232,7 +249,17 @@ fn code(before: &Files, after: &Files, changes: &mut Changes) {
             continue;
         }
         let emptied = now.is_some_and(|now| was.words.len() >= 6 && now.words.len() <= 2);
-        if (now.is_some() && !emptied) || replaced(was, &gained) {
+        if now.is_some() && !emptied {
+            // Taking out the only call is as good as deleting it.
+            let name = was.name.rsplit('.').next().unwrap_or(&was.name);
+            if used_before.contains_key(name) && !used_now.contains_key(name) {
+                let what = format!("{} {} (nothing uses it any more)", was.kind, was.name);
+                let loss = Loss { what, file: path.clone(), lines: was.lines, points: 3.0 };
+                changes.unused.push((name.into(), loss));
+            }
+            continue;
+        }
+        if replaced(was, &gained) {
             continue;
         }
         // A lost type names its functions along with it.
@@ -252,6 +279,80 @@ fn code(before: &Files, after: &Files, changes: &mut Changes) {
             lines: was.lines,
             points: if was.kind == "type" { 5.0 } else { 3.0 },
         });
+    }
+}
+
+/// Names that code or scenes mention, apart from where they are defined, imported or tested.
+fn uses(files: &Files) -> HashMap<String, usize> {
+    let mut found: HashMap<String, i64> = HashMap::new();
+    for (path, file) in files.iter().filter(|(path, _)| !crate::project::is_test(path, crate::project::Engine::Custom))
+    {
+        if extension(path) == "gd" {
+            let symbols = godot(&file.text, "");
+            for (index, line) in file.text.lines().enumerate() {
+                let inside = |symbol: &&Symbol| (symbol.lines.0..=symbol.lines.1).contains(&(index + 1));
+                let around: Vec<&Symbol> = symbols.iter().filter(inside).collect();
+                if around.iter().any(|symbol| symbol.test) {
+                    continue;
+                }
+                for word in WORD.find_iter(line.split('#').next().unwrap_or(line)) {
+                    let own = around.iter().any(|symbol| symbol.name.rsplit('.').next() == Some(word.as_str()));
+                    *found.entry(word.as_str().into()).or_default() += i64::from(!own);
+                }
+            }
+        } else if let Some(language) = language(path) {
+            count_uses(&language.ast_grep(&file.text).root(), &mut vec![], &mut found);
+        } else if SCENES.contains(&extension(path).as_str()) {
+            for word in WORD.find_iter(&file.text) {
+                *found.entry(word.as_str().into()).or_default() += 1;
+            }
+        }
+    }
+    found.into_iter().filter(|(_, count)| *count > 0).map(|(name, count)| (name, count as usize)).collect()
+}
+
+fn count_uses(node: &Syntax, inside: &mut Vec<String>, found: &mut HashMap<String, i64>) {
+    let kind = node.kind();
+    let imports = kind.starts_with("import") || ["use_declaration", "using_directive"].contains(&&*kind);
+    let for_tests = || {
+        let mut marks = node.prev_all().take_while(|item| item.kind().contains("attribute"));
+        marks.any(|mark| mark.text().contains("cfg(test)"))
+    };
+    if kind.contains("comment") || imports || (!node.is_leaf() && for_tests()) {
+        return;
+    }
+    if node.is_leaf() {
+        for word in WORD.find_iter(&node.text()) {
+            if !inside.iter().any(|name| name == word.as_str()) {
+                *found.entry(word.as_str().into()).or_default() += 1;
+            }
+        }
+        return;
+    }
+    let symbol = symbol_kind(node).and_then(|kind| Some((kind, name(node, kind)?)));
+    let mut defines = node.field("name").filter(|_| symbol.is_some());
+    if kind == "function_declarator" {
+        // The name in a C or C++ definition, or in a header.
+        defines = node.field("declarator");
+    }
+    if let Some((kind, name)) = &symbol {
+        if *kind == "function" && is_test(node, name) {
+            return;
+        }
+        let plain = name.rsplit(['.', ':']).next().unwrap_or(name).to_owned();
+        if defines.is_none() && node.field("declarator").is_none() {
+            // `const jump = () => {}` names it outside of the function.
+            *found.entry(plain.clone()).or_default() -= 1;
+        }
+        inside.push(plain);
+    }
+    for child in node.children() {
+        if defines.as_ref().is_none_or(|name| name.range() != child.range()) {
+            count_uses(&child, inside, found);
+        }
+    }
+    if symbol.is_some() {
+        inside.pop();
     }
 }
 
@@ -514,6 +615,42 @@ mod tests {
         let after = files(&[("level.tscn", "[node name=\"A\"]\n"), ("art/a.webp", "small"), ("sound/c.wav", "beep")]);
         let lost: Vec<String> = compare(&before, &after).lost.into_iter().map(|loss| loss.what).collect();
         assert_eq!(lost, ["asset art/b.png", "2 of the 3 objects in scene level.tscn"]);
+    }
+
+    #[test]
+    fn a_feature_that_nothing_uses_any_more_is_lost() {
+        for (path, before, call) in [
+            (
+                "a.rs",
+                "fn hit(a: u8) {}\nfn run() { hit(1); }\n#[cfg(test)]\nmod tests { use super::*; fn x() { hit(2) } }",
+                "hit(1);",
+            ),
+            ("a.cs", "class A { void Hit() { Hit(); } void Run() { Hit(); } }", "void Run() { Hit(); }"),
+            ("a.cpp", "void hit(int a);\nvoid hit(int a) { go(a); }\nvoid run() { hit(1); }", "hit(1);"),
+            ("a.js", "const hit = () => { go() }; function run() { hit(); }", "hit();"),
+            ("a.py", "def hit():\n  go()\ndef test_hit():\n  hit()\ndef run():\n  1, hit()\n", ", hit()"),
+            ("a.lua", "local function hit() go() end\nfunction love.update() hit() end", "hit() end\nfunction love"),
+            ("a.gd", "func hit():\n\tgo()\n\nfunc _process(d):\n\td = 1; hit()\n", "; hit()"),
+        ] {
+            let after = match path {
+                "a.cs" => before.replace(call, "void Run() { }"),
+                "a.lua" => before.replace("update() hit() end", "update() end"),
+                _ => before.replace(call, ""),
+            };
+            assert_ne!(before, after, "{path}");
+            let changes = compare(&files(&[(path, before)]), &files(&[(path, &after)]));
+            assert_eq!(changes.unused().iter().map(|name| name.to_lowercase()).collect::<Vec<_>>(), ["hit"], "{path}");
+            assert!(changes.lost.is_empty(), "{path}: {changes:?}");
+            assert_eq!(changes.all_lost(&Files::new()).len(), 1);
+            // The same change, when another file still calls it.
+            let changes = compare(&files(&[(path, before)]), &files(&[(path, &after)]));
+            let other = if path == "a.cs" { "class B { void C() { a.Hit(); } }" } else { before };
+            assert!(changes.all_lost(&files(&[(&format!("b{}", &path[1..]), other)])).is_empty(), "{path}");
+        }
+        // Never used in code: the engine calls it.
+        let unity = "class A { void Update() { Go(1); } void Go(int a) { } }";
+        let changes = compare(&files(&[("a.cs", unity)]), &files(&[("a.cs", &unity.replace("Go(1)", "Go(2)"))]));
+        assert!(changes.all_lost(&Files::new()).is_empty());
     }
 
     #[test]

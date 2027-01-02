@@ -411,13 +411,15 @@ pub fn run_with(args: Args, with: &Instruments, ctx: &Context) -> Result<Outcome
         }
         None => None,
     };
-    let lost = match &args.before {
+    let mut changes = match &args.before {
         Some(folder) => features::compare(&features::read_folder(folder)?, &features::read_folder(&project.root)?),
         None => features::Changes::default(),
     };
-    let mut result = evaluate_with(&project, &config, baseline.as_ref(), &lost.lost, with, ctx)?;
-    if result.valid && !lost.tests.is_empty() {
-        result = rejected(result, format!("Tests may not be changed: {}.", names(lost.tests.into_iter())));
+    let tests = std::mem::take(&mut changes.tests);
+    let lost = changes.all_lost(&features::Files::new());
+    let mut result = evaluate_with(&project, &config, baseline.as_ref(), &lost, with, ctx)?;
+    if result.valid && !tests.is_empty() {
+        result = rejected(result, format!("Tests may not be changed: {}.", names(tests.into_iter())));
     }
     ctx.print(&result, text)?;
     Ok(if result.valid { Outcome::Good } else { Outcome::Bad })

@@ -188,6 +188,31 @@ impl Git {
         Ok((old, new))
     }
 
+    /// The files of `tree` that mention one of these names, without those in `except`.
+    pub fn mentions(&self, tree: &str, names: &[&str], except: &[Changed]) -> Result<Files> {
+        if names.is_empty() {
+            return Ok(Files::new());
+        }
+        let mut args = vec!["grep", "-l", "-z", "-I", "--word-regexp", "--fixed-strings"];
+        args.extend(names.iter().flat_map(|name| ["-e", name]));
+        args.push(tree);
+        let output = self.try_run(&args, None)?;
+        // 1: no file mentions them.
+        if !output.status.and_then(|status| status.code()).is_some_and(|code| code <= 1) {
+            bail!("git grep failed: {}", output.stderr.trim());
+        }
+        let paths = output.stdout.split('\0').filter_map(|line| Some((line.split_once(':')?.1, line)));
+        let wanted: Vec<(&str, &str)> = paths
+            .filter(|(path, _)| features::is_read(path) && !except.iter().any(|changed| changed.path == *path))
+            .collect();
+        let blobs = self.blobs(&wanted)?;
+        let file = |((path, id), (size, bytes)): (&(&str, &str), (u64, Vec<u8>))| {
+            let text = String::from_utf8_lossy(&bytes).into_owned();
+            (path.to_string(), File { id: id.to_string(), size, text })
+        };
+        Ok(wanted.iter().zip(blobs).map(file).collect())
+    }
+
     /// Size of each blob, and its contents when `features` reads that kind of file.
     fn blobs(&self, wanted: &[(&str, &str)]) -> Result<Vec<(u64, Vec<u8>)>> {
         if wanted.is_empty() {
