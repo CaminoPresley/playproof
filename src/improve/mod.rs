@@ -169,9 +169,8 @@ pub fn show(root: &Path, number: usize, restore: bool) -> Result<Shown> {
             attempt.verdict != Verdict::Kept,
             "attempt {number} was kept, so it is already part of the best version"
         );
-        check::save_staged(&git, &state, &format!("before-restoring-{number}"), &[&now])?;
         match git.merge(&attempt.compared_with, &state.kept.commit, &attempt.commit)? {
-            Ok(tree) => git.put(&now, &tree)?,
+            Ok(tree) => git.put(&now, &tree, &state.spare())?,
             Err(files) => bail!(
                 "attempt {number} no longer fits the best version, because both changed {files}. Nothing was changed. \
                  Use its diff as an example, or take single files with `git checkout {} -- <file>`",

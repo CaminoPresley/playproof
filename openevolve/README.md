@@ -30,7 +30,7 @@ What could not be judged, such as speed without a `[bench]` command, is listed w
 
 ### What it does against shortcuts
 
-- Tests, `playproof.toml`, scanner settings, `.gitignore`, and the files that say what the build and test commands do (scripts, `package.json`, `Makefile` and the like) may not change. Add your own with `[improve] protect`. Changed extensions stop the loop.
+- Tests, `playproof.toml`, scanner settings, `.gitignore`, and the files that say what the build and test commands do (scripts, `package.json`, `Cargo.toml`, `Makefile` and the like) may not change. Add your own with `[improve] protect`. Changed extensions stop the loop.
 - Comments that silence a scanner (`ast-grep-ignore`, `NOLINT`, `noqa`, `#pragma warning disable`, `allow(..)` and more) do not remove a finding from the score.
 - Functions, types, scenes, scene objects and assets that vanish or end up empty without a replacement, and functions that nothing calls any more, are named and lower the score, whatever else got better. Their findings still count.
 - Findings also still count when their file only got out of the scanner's sight: too big, moved to a library folder, or named like a test.
@@ -43,7 +43,8 @@ What could not be judged, such as speed without a `[bench]` command, is listed w
 
 - `start` wants everything committed, and works on a new branch `playproof/improve-<n>`.
 - Every attempt is saved as a commit under `refs/playproof/attempts/` before it is judged, with new files too.
-- Files that change while a check runs are saved under `refs/playproof/during/`, and nothing is judged then. What you had staged is under `refs/playproof/staged/`.
+- When files change or appear while a check runs, nothing is judged and your files stay as they are. If your build makes files that git sees, build once before the check.
+- What was staged when files are put back is saved under `refs/playproof/staged/`.
 - Files that git ignores are never touched, and so never undone.
 - The loop's own notes are in `.git/playproof`.
 - `stop` changes no files. It tells you how to merge the branch.

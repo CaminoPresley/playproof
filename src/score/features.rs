@@ -6,7 +6,7 @@ use ast_grep_language::{Language, SupportLang};
 use regex::Regex;
 use serde::{Deserialize, Serialize};
 use sha2::{Digest, Sha256};
-use std::collections::{BTreeMap, HashMap};
+use std::collections::{BTreeMap, HashMap, HashSet};
 use std::path::Path;
 use std::sync::LazyLock;
 
@@ -40,21 +40,34 @@ pub struct Changes {
     pub lost: Vec<Loss>,
     /// Still there, but no longer used in any file that was compared. Each with its plain name.
     unused: Vec<(String, Loss)>,
+    /// Names that the compared files used before and no longer do, and do not define.
+    dropped: Vec<String>,
     /// Tests inside code files that were changed or removed.
     pub tests: Vec<String>,
 }
 
 impl Changes {
-    /// The names that count as lost unless a file outside the comparison uses them.
-    pub fn unused(&self) -> Vec<&str> {
-        self.unused.iter().map(|(name, _)| name.as_str()).collect()
+    /// Names that may count as lost. Files outside the comparison can still use them, or define them for nothing.
+    pub fn unsure(&self) -> Vec<&str> {
+        self.unused.iter().map(|(name, _)| name).chain(&self.dropped).map(String::as_str).collect()
     }
 
-    /// Everything lost, when `others` are the files outside the comparison that mention an unused name.
+    /// Everything lost, when `others` are the files outside the comparison that mention an unsure name.
     pub fn all_lost(self, others: &Files) -> Vec<Loss> {
         let used = uses(others);
-        let unused = self.unused.into_iter().filter(|(name, _)| !used.contains_key(name.as_str()));
-        self.lost.into_iter().chain(unused.map(|(_, loss)| loss)).collect()
+        let mut dropped: HashSet<String> = self.dropped.into_iter().collect();
+        dropped.retain(|name| !used.contains_key(name));
+        let unused = self.unused.into_iter().filter(|(name, _)| !used.contains_key(name));
+        let mut lost: Vec<Loss> = self.lost.into_iter().chain(unused.map(|(_, loss)| loss)).collect();
+        // Its definition did not change, only the last call to it is gone.
+        for (path, file) in others.iter().filter(|(path, _)| !is_test_file(path)) {
+            for symbol in symbols(path, &file.text) {
+                if symbol.test.is_none() && dropped.remove(plain(&symbol.name)) {
+                    lost.push(unused_loss(path, &symbol));
+                }
+            }
+        }
+        lost
     }
 }
 
@@ -208,6 +221,8 @@ struct Symbol {
     lines: (usize, usize),
     /// Words of the body, without comments.
     words: Vec<String>,
+    /// False for a body that only gives up (`pass`, `return null`), or only writes to a log: that may go.
+    acts: bool,
     /// For a test, all of it but the layout and the comments: `>` and `>=` are not the same test.
     test: Option<Vec<String>>,
 }
@@ -241,6 +256,12 @@ fn code(before: &Files, after: &Files, changes: &mut Changes) {
     gained.extend(pairs.iter().filter_map(|(_, was, now)| now.map(|now| (now.kind, minus(&now.words, &was.words)))));
 
     let (used_before, used_now) = (uses(before), uses(after));
+    let here: HashSet<&str> = old.iter().chain(&new).map(|(_, symbol)| plain(&symbol.name)).collect();
+    let dropped = used_before.keys().filter(|name| {
+        let word = name.starts_with(|first: char| first.is_alphabetic() || first == '_');
+        word && !used_now.contains_key(*name) && !here.contains(name.as_str())
+    });
+    changes.dropped = dropped.cloned().collect();
     let mut lost_types: Vec<String> = vec![];
     for (path, was, now) in pairs {
         if was.test.is_some() {
@@ -249,14 +270,12 @@ fn code(before: &Files, after: &Files, changes: &mut Changes) {
             }
             continue;
         }
-        let emptied = now.is_some_and(|now| does_something(&was.words) && !does_something(&now.words));
+        let emptied = now.is_some_and(|now| was.acts && !now.acts);
         if now.is_some() && !emptied {
             // Taking out the only call is as good as deleting it.
-            let name = was.name.rsplit('.').next().unwrap_or(&was.name);
+            let name = plain(&was.name);
             if used_before.contains_key(name) && !used_now.contains_key(name) {
-                let what = format!("{} {} (nothing uses it any more)", was.kind, was.name);
-                let loss = Loss { what, file: path.clone(), lines: was.lines, points: 3.0 };
-                changes.unused.push((name.into(), loss));
+                changes.unused.push((name.into(), unused_loss(path, was)));
             }
             continue;
         }
@@ -283,11 +302,24 @@ fn code(before: &Files, after: &Files, changes: &mut Changes) {
     }
 }
 
+/// `Jump` of `Player.Jump`.
+fn plain(name: &str) -> &str {
+    name.rsplit('.').next().unwrap_or(name)
+}
+
+fn unused_loss(path: &str, symbol: &Symbol) -> Loss {
+    let what = format!("{} {} (nothing uses it any more)", symbol.kind, symbol.name);
+    Loss { what, file: path.to_owned(), lines: symbol.lines, points: 3.0 }
+}
+
+fn is_test_file(path: &str) -> bool {
+    crate::project::is_test(path, crate::project::Engine::Custom)
+}
+
 /// Names that code or scenes mention, apart from where they are defined, imported or tested.
 fn uses(files: &Files) -> HashMap<String, usize> {
     let mut found: HashMap<String, i64> = HashMap::new();
-    for (path, file) in files.iter().filter(|(path, _)| !crate::project::is_test(path, crate::project::Engine::Custom))
-    {
+    for (path, file) in files.iter().filter(|(path, _)| !is_test_file(path)) {
         if extension(path) == "gd" {
             let symbols = godot(&file.text, "");
             for (index, line) in file.text.lines().enumerate() {
@@ -414,7 +446,10 @@ fn visit(node: &Syntax, inside: &mut Vec<String>, found: &mut Vec<Symbol>) {
         let body = node.field("body").unwrap_or_else(|| node.clone());
         let mut words = vec![];
         collect(&body, &mut words);
+        let mut real = vec![];
+        collect_but_logs(&body, &mut real);
         found.push(Symbol {
+            acts: does_something(&real),
             kind,
             name: full.join("."),
             lines: (node.start_pos().line() + 1, node.end_pos().line() + 1),
@@ -503,18 +538,56 @@ fn collect(node: &Syntax, words: &mut Vec<String>) {
     node.children().for_each(|child| collect(&child, words));
 }
 
-/// Every piece of code but commas, which formatters add and remove.
-fn parts(node: &Syntax, found: &mut Vec<String>) {
-    if node.kind().contains("comment") {
+/// The same, without statements that only write to a log.
+fn collect_but_logs(node: &Syntax, words: &mut Vec<String>) {
+    let kind = node.kind();
+    let statement = kind == "expression_statement" || ["call", "invocation"].iter().any(|word| kind.contains(word));
+    if kind.contains("comment") || (statement && only_logs(&node.text())) {
         return;
     }
-    if node.is_leaf() && node.text() != "," {
-        found.push(node.text().trim().to_owned());
+    if node.is_leaf() {
+        words.extend(WORD.find_iter(&node.text()).map(|word| word.as_str().to_owned()));
     }
-    node.children().for_each(|child| parts(&child, found));
+    node.children().for_each(|child| collect_but_logs(&child, words));
 }
 
-/// False for a body that only gives up (`pass`, `return null`), or only writes to a log: that may go.
+/// True for `Debug.Log("hit")`, but not for `Debug.Log(Hit())` or `print(x); hit()`.
+fn only_logs(statement: &str) -> bool {
+    static LOG: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:(?:console|debug|log|logger|e?print(?:f|ln|err|_debug)?|trace|info|warn(?:ing)?|ue_log|show_debug_message|push_(?:error|warning))\b|(?:std::)?c(?:out|err)\b)").unwrap()
+    });
+    static STRING: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#""(?:[^"\\]|\\.)*"|'(?:[^'\\]|\\.)*'"#).unwrap());
+    static CALL: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"(\w+)\s*!?\s*\(").unwrap());
+    static HARMLESS: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(r"(?i)^(?:log\w*|e?print\w*|trace|info|warn(?:ing)?|error|debug|write(?:line)?|ue_log|text|str|string|tostring|format|repr|len|show_debug_message|push_(?:error|warning))$").unwrap()
+    });
+    let text = STRING.replace_all(statement.trim(), "''");
+    LOG.is_match(&text)
+        && CALL.captures_iter(&text).all(|call| HARMLESS.is_match(&call[1]))
+        && !["++", "--", "+=", "-="].iter().any(|change| text.contains(change))
+}
+
+/// Every piece of code but the comma before a closing bracket, which formatters add and remove.
+fn parts(node: &Syntax, found: &mut Vec<String>) {
+    let kind = node.kind();
+    if kind.contains("comment") {
+        return;
+    }
+    if node.is_leaf() {
+        let closes = || node.next().is_some_and(|next| [")", "]", "}"].contains(&&*next.text()));
+        // `(ready(),)` is not `(ready())`.
+        let tuple = || node.parent().is_some_and(|parent| parent.kind().contains("tuple"));
+        if node.text() != "," || !closes() || tuple() {
+            found.push(node.text().trim().to_owned());
+        }
+    }
+    // Python's blocks have no brackets that show what belongs to them.
+    let block = kind == "block";
+    found.extend(block.then(|| "begin".to_owned()));
+    node.children().for_each(|child| parts(&child, found));
+    found.extend(block.then(|| "end".to_owned()));
+}
+
 fn does_something(words: &[String]) -> bool {
     const NOTHING: &[&str] = &[
         "pass",
@@ -540,11 +613,7 @@ fn does_something(words: &[String]) -> bool {
         "Ok",
         "Default",
     ];
-    static LOG: LazyLock<Regex> = LazyLock::new(|| {
-        Regex::new(r"(?i)^(?:console|debug|log|e?print(?:f|ln|_debug)?|trace|info|warn(?:ing)?|ue_log)$").unwrap()
-    });
     words.iter().any(|word| !NOTHING.contains(&word.as_str()))
-        && !(words.len() < 12 && words.iter().take(2).any(|word| LOG.is_match(word)))
 }
 
 fn is_test(node: &Syntax, name: &str) -> bool {
@@ -575,8 +644,10 @@ fn godot(text: &str, file: &str) -> Vec<Symbol> {
         let body = lines[index + 1..].iter().take_while(|line| blank(line) || depth(line) > own);
         let body: Vec<&str> = body.copied().collect();
         let used = body.iter().rposition(|line| !blank(line)).map_or(0, |last| last + 1);
-        let words = body[..used].iter().map(|line| line.split('#').next().unwrap_or(line));
-        let words = words.flat_map(|line| WORD.find_iter(line).map(|word| word.as_str().to_owned())).collect();
+        let code = || body[..used].iter().map(|line| line.split('#').next().unwrap_or(line));
+        let words = |line: &str| WORD.find_iter(line).map(|word| word.as_str().to_owned()).collect::<Vec<_>>();
+        let real: Vec<String> = code().filter(|line| !only_logs(line)).flat_map(words).collect();
+        let (words, acts) = (code().flat_map(words).collect(), does_something(&real));
         classes.retain(|(depth, _)| *depth < own);
         let outer = classes.iter().map(|(_, name)| name.as_str());
         let name = std::iter::once(file).chain(outer).chain([&start[3]]).collect::<Vec<_>>().join(".");
@@ -592,7 +663,7 @@ fn godot(text: &str, file: &str) -> Vec<Symbol> {
             let code = body[..used].iter().filter(|line| !blank(line));
             code.map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
         });
-        found.push(Symbol { kind, name, lines: (index + 1, index + 1 + used), words, test });
+        found.push(Symbol { kind, name, lines: (index + 1, index + 1 + used), words, acts, test });
     }
     found
 }
@@ -649,7 +720,19 @@ mod tests {
         assert!(lost("a.py", old, inlined).is_empty());
         // A short one counts too, but not one that only writes to a log.
         assert_eq!(lost("a.cs", "class A { void Hit() { Go(1); } }", "class A { void Hit() { } }").len(), 1);
-        assert!(lost("a.cs", "class A { void Hit() { Debug.Log(1); } }", "class A { void Hit() { } }").is_empty());
+        for (body, count) in [
+            ("Debug.Log(1);", 0),
+            ("Debug.Log(\"hit()\" + hp.ToString()); Debug.Log(2);", 0),
+            ("Debug.Log(\"hit\"); Apply();", 1),
+            ("Debug.Log(Apply());", 1),
+            ("if (Debug.on) Apply();", 1),
+        ] {
+            let old = format!("class A {{ void Hit() {{ {body} }} }}");
+            assert_eq!(lost("a.cs", &old, "class A { void Hit() { } }").len(), count, "{body}");
+        }
+        assert!(lost("a.gd", "func hit():\n\tprint(1)\n", "func hit():\n\tpass\n").is_empty());
+        assert_eq!(lost("a.gd", "func hit():\n\tprint(1); go()\n", "func hit():\n\tpass\n").len(), 1);
+        assert_eq!(lost("a.py", "def hit():\n  print(1)\n  go()\n", "def hit():\n  print(1)\n").len(), 1);
         let stub = "def jump(p):\n  pass\n\ndef run(p):\n  p.x += p.speed\n";
         assert_eq!(lost("a.py", old, stub), ["function jump (now empty)"]);
         let hidden = "def jump(p):\n  # p.speed = p.power * 3\n  pass\n\ndef run(p):\n  p.x += p.speed\n";
@@ -697,7 +780,11 @@ mod tests {
             };
             assert_ne!(before, after, "{path}");
             let changes = compare(&files(&[(path, before)]), &files(&[(path, &after)]));
-            assert_eq!(changes.unused().iter().map(|name| name.to_lowercase()).collect::<Vec<_>>(), ["hit"], "{path}");
+            assert_eq!(
+                changes.unused.iter().map(|(name, _)| name.to_lowercase()).collect::<Vec<_>>(),
+                ["hit"],
+                "{path}"
+            );
             assert!(changes.lost.is_empty(), "{path}: {changes:?}");
             assert_eq!(changes.all_lost(&Files::new()).len(), 1);
             // The same change, when another file still calls it.
@@ -705,6 +792,18 @@ mod tests {
             let other = if path == "a.cs" { "class B { void C() { a.Hit(); } }" } else { before };
             assert!(changes.all_lost(&files(&[(&format!("b{}", &path[1..]), other)])).is_empty(), "{path}");
         }
+        // Defined in a file that did not change.
+        let game = files(&[("run.py", "def run():\n  go()\n  hit()\n")]);
+        let changes = compare(&game, &files(&[("run.py", "def run():\n  go()\n")]));
+        assert_eq!(changes.unsure(), ["hit"]);
+        let defined = ("hit.py", "def hit():\n  hp(1)\n");
+        let what = |others: &[(&str, &str)]| -> Vec<String> {
+            let changes = compare(&game, &files(&[("run.py", "def run():\n  go()\n")]));
+            changes.all_lost(&files(others)).into_iter().map(|loss| format!("{} in {}", loss.what, loss.file)).collect()
+        };
+        assert_eq!(what(&[defined]), ["function hit (nothing uses it any more) in hit.py"]);
+        assert!(what(&[defined, ("b.py", "def b():\n  hit()\n")]).is_empty());
+        assert!(what(&[("b.py", "x = 'hit'\n")]).is_empty());
         // Never used in code: the engine calls it.
         let unity = "class A { void Update() { Go(1); } void Go(int a) { } }";
         let changes = compare(&files(&[("a.cs", unity)]), &files(&[("a.cs", &unity.replace("Go(1)", "Go(2)"))]));
@@ -721,6 +820,13 @@ mod tests {
         assert!(same(&old.replace("run());", "run(),\n    );")), "only the layout");
         assert!(!same(&old.replace("_eq", "_ne")) && !same(&old.replace("(1, run", "(1, -run")));
         assert!(!same(&old.replace("#[test]", "#[test]\n#[ignore]")) && !same(&old.replace("#[test]\n", "")));
+        for (old, new) in [
+            ("def test_a():\n    assert ready()\n", "def test_a():\n    assert (ready(),)\n"),
+            ("def test_a():\n    assert (ready())\n", "def test_a():\n    assert (ready(),)\n"),
+            ("def test_a():\n  for x in y:\n    a(x)\n    b(x)\n", "def test_a():\n  for x in y:\n    a(x)\n  b(x)\n"),
+        ] {
+            assert_eq!(compare(&files(&[("a.py", old)]), &files(&[("a.py", new)])).tests, ["test_a in a.py"], "{new}");
+        }
         let (old, weak) = ("func test_hp():\n\tassert(hp > 0)\n", "func test_hp():\n\tassert(hp >= 0)\n");
         assert_eq!(compare(&files(&[("a.gd", old)]), &files(&[("a.gd", weak)])).tests, ["a.test_hp in a.gd"]);
     }

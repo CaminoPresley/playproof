@@ -103,6 +103,11 @@ impl State {
         std::fs::rename(&new, &path).with_context(|| format!("cannot write {}", path.display()))
     }
 
+    /// Where `Git::put` saves what was staged.
+    pub fn spare(&self) -> String {
+        format!("refs/playproof/staged/{}", self.id)
+    }
+
     pub fn attempt(&self, number: usize) -> Result<&Attempt> {
         let found = self.attempts.iter().find(|attempt| attempt.number == number);
         found.with_context(|| match self.next {

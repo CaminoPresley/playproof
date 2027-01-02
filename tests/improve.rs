@@ -334,15 +334,33 @@ fn never_loses_work() {
     assert!(error.contains("not undone") && error.contains("fell over"), "{error}");
     assert!(game.read("game/main.py").contains("return  player"));
 
-    // Files made or edited while the check runs are saved before they leave the folder.
+    // A file that appears during the check may have changed the outcome, so there is none.
     fn messy(project: &Project, config: &Config, options: &scan::Options) -> anyhow::Result<scan::Report> {
         std::fs::write(project.root.join("late.txt"), "typed during the check")?;
         scan(project, config, options)
     }
-    let attempt = improve::check(&game.root, "busy", &Instruments { scan: messy, ..WITH }, &CTX).unwrap();
-    assert!(attempt.reasons.iter().any(|reason| reason.contains("late.txt")), "{attempt:?}");
-    let saved = format!("refs/playproof/during/improve-1/{}:late.txt", attempt.number);
-    assert_eq!(game.git(&["show", &saved]), "typed during the check");
+    let error = improve::check(&game.root, "busy", &Instruments { scan: messy, ..WITH }, &CTX).unwrap_err();
+    assert!(format!("{error:#}").contains("late.txt"), "{error:#}");
+    assert_eq!(game.read("late.txt"), "typed during the check");
+    let last = improve::history(&game.root).unwrap().pop().unwrap();
+    assert!(last.verdict == Verdict::NotJudged && last.score == 0.0 && last.reasons.len() == 1, "{last:?}");
+    std::fs::remove_file(game.root.join("late.txt")).unwrap();
+
+    // What gets staged during the check is saved too, although the file itself did not change.
+    fn staging(project: &Project, config: &Config, options: &scan::Options) -> anyhow::Result<scan::Report> {
+        let (file, git) = (project.root.join("art/hero.png"), |args: &[&str]| {
+            assert!(Command::new("git").args(args).current_dir(&project.root).status().unwrap().success());
+        });
+        std::fs::write(&file, "only staged")?;
+        git(&["add", "art/hero.png"]);
+        std::fs::write(&file, "pixels")?;
+        scan(project, config, options)
+    }
+    let attempt = improve::check(&game.root, "staged", &Instruments { scan: staging, ..WITH }, &CTX).unwrap();
+    assert_eq!(attempt.verdict, Verdict::Rejected);
+    assert_eq!(game.git(&["status", "--porcelain"]), "");
+    let saved = game.git(&["for-each-ref", "--format=%(refname)", "refs/playproof/staged/improve-1"]);
+    assert_eq!(game.git(&["show", &format!("{saved}:art/hero.png")]), "only staged");
 
     // Another branch is none of the loop's business.
     game.git(&["switch", "-q", "main"]);
@@ -350,6 +368,46 @@ fn never_loses_work() {
     let error = improve::check(&game.root, "wrong branch", &WITH, &CTX).unwrap_err().to_string();
     assert!(error.contains("git switch playproof/improve-1"), "{error}");
     assert!(game.read("game/main.py").contains("return  player"));
+}
+
+#[test]
+fn leaves_work_alone_that_appears_while_the_best_version_is_measured() {
+    /// Does something when the best version is in the folder, in place of the attempt.
+    fn meddle(plan: &bench::Plan, ctx: &Context, how: fn(&Path)) -> anyhow::Result<Report> {
+        if !std::fs::read_to_string(plan.root.join("game/main.py"))?.contains("# attempt") {
+            how(&plan.root);
+        }
+        measure(plan, ctx)
+    }
+    fn edits(plan: &bench::Plan, ctx: &Context) -> anyhow::Result<Report> {
+        meddle(plan, ctx, |root| std::fs::write(root.join("game/main.py"), "mine = 1\n").unwrap())
+    }
+    fn switches(plan: &bench::Plan, ctx: &Context) -> anyhow::Result<Report> {
+        meddle(plan, ctx, |root| {
+            let git = Command::new("git").args(["switch", "-q", "main"]).current_dir(root).status();
+            assert!(git.unwrap().success());
+        })
+    }
+    let Some(game) = Game::new() else { return };
+    game.start();
+    let attempt =
+        GAME.replace("FRAME_MS = 20", "FRAME_MS = 10  # attempt").replace("FRAME_MS = 10 ", "FRAME_MS = 10\n");
+    for (measure, left) in [(edits as fn(&bench::Plan, &Context) -> _, "mine = 1\n"), (switches, GAME)] {
+        game.write("game/main.py", &attempt);
+        let before = improve::status(&game.root).unwrap();
+        let error = improve::check(&game.root, "fast", &Instruments { measure, ..WITH }, &CTX).unwrap_err();
+        assert!(format!("{error:#}").contains("Your files were not touched"), "{error:#}");
+        assert_eq!(game.read("game/main.py"), left);
+        let last = improve::history(&game.root).unwrap().pop().unwrap();
+        assert_eq!(last.verdict, Verdict::NotJudged);
+        assert_eq!(game.git(&["show", &format!("{}:game/main.py", last.reference)]), attempt.trim_end());
+        let after = improve::status(&game.root).unwrap();
+        assert_eq!((after.score, after.best), (before.score, before.best));
+    }
+    // It can still be judged afterwards.
+    game.git(&["switch", "-q", "playproof/improve-1"]);
+    game.write("game/main.py", &attempt);
+    assert_eq!(game.check("fast").verdict, Verdict::Kept);
 }
 
 #[test]

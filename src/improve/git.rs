@@ -120,7 +120,16 @@ impl Git {
 
     /// What is staged, as a tree. It can differ from the files.
     pub fn staged(&self) -> Result<String> {
-        self.run(&["write-tree"]).context("some files have conflicts that are not resolved yet. Resolve them first")
+        // On a copy, because git wants to lock the one it reads.
+        let copy = self.folder.join("playproof").join("staged");
+        match std::fs::copy(self.folder.join("index"), &copy) {
+            Err(error) if error.kind() == std::io::ErrorKind::NotFound => {
+                let _ = std::fs::remove_file(&copy);
+            }
+            done => drop(done.context("cannot read git's index")?),
+        }
+        self.run_in(&["write-tree"], Some(&copy))
+            .context("some files have conflicts that are not resolved yet. Resolve them first")
     }
 
     /// Fails when going from the files `now` to `tree` would overwrite files that git ignores. No snapshot holds those.
@@ -158,11 +167,16 @@ impl Git {
     }
 
     /// Makes the files equal to `tree`. `now` is a fresh snapshot of them, already saved by the caller.
-    /// git refuses, and changes nothing, when a file was edited after that snapshot.
-    pub fn put(&self, now: &str, tree: &str) -> Result<()> {
+    /// git refuses, and changes nothing, when a file was edited after that snapshot. This also replaces git's index, so
+    /// what was staged is saved under the reference `spare` when no other version holds it.
+    pub fn put(&self, now: &str, tree: &str, spare: &str) -> Result<()> {
         self.nothing_in_the_way(now, tree)?;
         // git changes its index by writing the lock file and renaming it. Taken first, so nobody else can do so meanwhile.
         let lock = IndexLock::take(self.folder.join("index.lock"))?;
+        let staged = self.staged()?;
+        if ![now, tree, &self.tree("HEAD")?].contains(&staged.as_str()) {
+            self.save(&staged, "HEAD", "what was staged", &format!("{spare}/{staged}"))?;
+        }
         let index = self.index();
         self.run_in(&["read-tree", "-m", "-u", now, tree], Some(&index)).context("cannot put the files back")?;
         lock.hand_over(&std::fs::read(&index)?, &self.folder.join("index"))?;
@@ -229,9 +243,11 @@ impl Git {
         if names.is_empty() {
             return Ok(Files::new());
         }
-        let mut args = vec!["grep", "-l", "-z", "-I", "--word-regexp", "--fixed-strings"];
-        args.extend(names.iter().flat_map(|name| ["-e", name]));
-        args.push(tree);
+        // In a file, because a big change has more names than fit on a command line.
+        let list = self.folder.join("playproof").join("names");
+        std::fs::write(&list, names.join("\n"))?;
+        let list = list.to_string_lossy();
+        let args = ["grep", "-l", "-z", "-I", "--word-regexp", "--fixed-strings", "-f", &list, tree];
         let output = self.try_run(&args, None)?;
         // 1: no file mentions them.
         if !output.status.and_then(|status| status.code()).is_some_and(|code| code <= 1) {

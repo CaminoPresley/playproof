@@ -82,7 +82,13 @@ impl Rules {
 fn runner_files(config: &Config) -> Vec<&'static str> {
     let lines = [&config.commands.build, &config.commands.test].into_iter().flatten();
     let words: Vec<&str> = lines.flat_map(|line| line.split([' ', '"', '\'', '&', ';', '|', '/', '\\'])).collect();
-    let runs = |names: &[&str]| words.iter().any(|word| names.contains(&word.trim_end_matches(".exe")));
+    let plain = |word: &str| {
+        let word = word.to_lowercase();
+        let ends = [".exe", ".cmd", ".bat", ".ps1"]; // as `npm.cmd` on Windows
+        ends.iter().find_map(|end| word.strip_suffix(end)).unwrap_or(&word).to_owned()
+    };
+    let words: Vec<String> = words.into_iter().map(plain).collect();
+    let runs = |names: &[&str]| words.iter().any(|word| names.contains(&word.as_str()));
     let mut files = vec![];
     if runs(&["npm", "npx", "pnpm", "yarn", "bun", "node"]) {
         files.extend(["**/package.json", "**/.npmrc"]);
@@ -94,7 +100,7 @@ fn runner_files(config: &Config) -> Vec<&'static str> {
         files.push("**/{justfile,Justfile,.justfile}");
     }
     if runs(&["cargo"]) {
-        files.push("**/.cargo/**");
+        files.extend(["**/Cargo.toml", "**/.cargo/**"]);
     }
     if runs(&["gradle", "gradlew", "mvn", "mvnw"]) {
         files.extend(["**/*.gradle", "**/*.gradle.kts", "**/pom.xml"]);
@@ -163,7 +169,7 @@ mod tests {
     fn protects_tests_and_settings_but_not_game_code() {
         let mut config = Config::default();
         config.commands.test = Some("python tools/run_checks.py && ./ci.sh && python game.py --test".into());
-        config.commands.build = Some("npm run build && make assets".into());
+        config.commands.build = Some("NPM.cmd run build && make assets && cargo.exe build".into());
         config.improve.protect = vec!["levels".into()];
         let rules = Rules::new(&config).unwrap();
         for path in [
@@ -179,6 +185,7 @@ mod tests {
             "game/ci.sh",
             "game/package.json",
             "game/Makefile",
+            "game/Cargo.toml",
             "game/levels/one.json",
             "game/Jump.Tests/Jump.cs",
             "game/src/jump_test.go",

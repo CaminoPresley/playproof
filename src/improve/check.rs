@@ -140,22 +140,23 @@ pub fn on_branch(git: &Git, state: &State) -> Result<()> {
     )
 }
 
-/// If playproof was stopped while the best version was being measured again, brings the attempt's files back.
+/// After the best version was measured again, or playproof was stopped during that, brings the attempt's files back.
 pub fn put_swapped_back(git: &Git, state: &mut State, folder: &Path) -> Result<()> {
     let Some(commit) = state.swapped.clone() else { return Ok(()) };
     let now = git.snapshot()?;
     let wanted = git.tree(&commit)?;
     // Only when the files are still the ones playproof put there. Otherwise someone has worked on since.
-    let untouched = now == git.tree(&state.kept.commit)?;
+    let untouched = now == git.tree(&state.kept.commit)? && git.branch()?.as_ref() == Some(&state.branch);
     if untouched {
-        git.put(&now, &wanted)?;
+        git.put(&now, &wanted, &state.spare())?;
     }
     state.swapped = None;
     state.save(folder)?;
     ensure!(
         untouched || now == wanted,
-        "playproof was stopped while your last attempt was out of the folder, and the files changed since. That attempt \
-         is saved as commit {commit}. Your files were not touched. Run the command again to go on with them"
+        "the files or the branch changed while your last attempt was out of the folder, because the best version was \
+         being measured. That attempt is saved as commit {commit}. Your files were not touched. Run the command again \
+         to go on with them"
     );
     Ok(())
 }
@@ -187,12 +188,12 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
     }
 
     git.nothing_in_the_way(&tree, &kept_tree)?;
+    git.staged()?;
 
     // Saved before anything else happens. From here on nothing can be lost.
     let number = state.next;
     let reference = format!("refs/playproof/attempts/{}/{number}", state.id);
     let commit = git.save(&tree, &head, message, &reference)?;
-    save_staged(&git, &state, &number.to_string(), &[&tree, &kept_tree, &git.tree(&head)?])?;
     state.next += 1;
     let mut attempt = Attempt {
         number,
@@ -210,44 +211,32 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
     };
     state.save(&folder)?;
 
-    let job = Job { git: &git, folder: &folder, with, ctx };
-    let judged = job.judge(&mut state, &mut attempt, &changed, &tree).and_then(|judged| {
+    let job = Job { git: &git, folder: &folder, with, ctx, head: &head };
+    // On copies, so a check that fails halfway leaves no half of a verdict.
+    let (mut after, mut verdict) = (state.clone(), attempt.clone());
+    let judged = job.judge(&mut after, &mut verdict, &changed, &tree).and_then(|judged| {
         // What was built and measured must be what gets kept.
-        let edited: Vec<Changed> =
-            git.changed(&tree, &git.snapshot()?)?.into_iter().filter(|change| change.old.is_some()).collect();
-        ensure!(
-            edited.is_empty(),
-            "these files changed while the check ran, so what was measured is not what you wrote: {}. If the build \
-             changes them, run that step yourself first",
-            names(&edited)
-        );
-        let same = git.branch()?.as_deref() == Some(&state.branch) && git.head()? == head;
-        ensure!(same, "another branch or commit was checked out while the check ran");
+        job.nothing_moved(&after, &tree)?;
         Ok(judged)
     });
     let (evaluation, database) = match judged {
         Ok(judged) => judged,
         Err(error) => {
             attempt.reasons = vec![format!("{error:#}")];
+            state.swapped = after.swapped;
             state.attempts.push(attempt);
             state.save(&folder)?;
-            return Err(error.context(format!("attempt {number} could not be judged. It was not undone")));
+            let unused = format!("openevolve-{number}");
+            if unused != state.database {
+                let _ = std::fs::remove_dir_all(folder.join(unused));
+            }
+            return Err(error.context(format!("attempt {number} could not be judged. It is saved, and was not undone")));
         }
     };
+    (state, attempt) = (after, verdict);
 
     // Settle the verdict first, and move files after. If playproof stops in between, `check` continues from there.
     let keep = attempt.verdict == Verdict::Kept;
-    let now = git.snapshot()?;
-    if now != tree {
-        let during = git.changed(&tree, &now)?;
-        let saved = format!("refs/playproof/during/{}/{number}", state.id);
-        git.save(&now, &commit, "files as they were after the check", &saved)?;
-        attempt.reasons.push(format!(
-            "These files changed while the check ran, and were not judged: {}. They were taken out again and saved in {saved}. \
-             If the build makes them, add them to .gitignore outside the loop.",
-            names(&during)
-        ));
-    }
     let old_database = std::mem::replace(&mut state.database, database);
     if keep {
         state.kept = Kept { number, commit: commit.clone(), evaluation };
@@ -260,18 +249,8 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
     }
     // Only when the branch is still where it was.
     git.run(&["update-ref", &format!("refs/heads/{}", state.branch), &state.kept.commit, &head])?;
-    git.put(&now, if keep { &tree } else { &kept_tree })?;
+    git.put(&tree, if keep { &tree } else { &kept_tree }, &state.spare())?;
     Ok(attempt)
-}
-
-/// Saves what was staged when no other saved version holds it, because putting files back also replaces git's index.
-pub fn save_staged(git: &Git, state: &State, name: &str, saved: &[&str]) -> Result<()> {
-    let staged = git.staged()?;
-    if !saved.contains(&staged.as_str()) {
-        let reference = format!("refs/playproof/staged/{}/{name}", state.id);
-        git.save(&staged, &state.kept.commit, "what was staged", &reference)?;
-    }
-    Ok(())
 }
 
 /// What every step of one check needs.
@@ -280,9 +259,26 @@ struct Job<'a> {
     folder: &'a Path,
     with: &'a Instruments,
     ctx: &'a Context,
+    /// The commit that was checked out when the check began.
+    head: &'a str,
 }
 
 impl Job<'_> {
+    /// Fails when someone, or the build, changed anything since the check began.
+    fn nothing_moved(&self, state: &State, tree: &str) -> Result<()> {
+        let git = self.git;
+        let same = git.branch()?.as_deref() == Some(&state.branch) && git.head()? == self.head;
+        ensure!(same, "another branch or commit was checked out while the check ran");
+        let changed = git.changed(tree, &git.snapshot()?)?;
+        ensure!(
+            changed.is_empty(),
+            "these files changed or appeared while the check ran, so what was measured is not what you wrote: {}. If \
+             the build makes them, run that step yourself first, or add them to .gitignore outside the loop",
+            names(&changed)
+        );
+        Ok(())
+    }
+
     /// Fills in the verdict. Returns the evaluation, and the folder of the new OpenEvolve database.
     fn judge(
         &self,
@@ -369,14 +365,14 @@ impl Job<'_> {
         tree: &str,
         config: &Config,
     ) -> Result<Evaluation> {
-        let Job { git, folder, with, ctx } = *self;
+        let Job { git, folder, with, ctx, .. } = *self;
         let (old, new) = git.files(changed)?;
         let features = features::compare(&old, &new);
         if !features.tests.is_empty() {
             let list = score::names(features.tests.into_iter());
             return Ok(blocked(format!("An attempt may not change or remove tests: {list}.")));
         }
-        let others = git.mentions(tree, &features.unused(), changed)?;
+        let others = git.mentions(tree, &features.unsure(), changed)?;
         let lost = features.all_lost(&others);
         let project = (with.open)(&git.top.join(&state.game))?;
         let mut before = state.kept.evaluation.clone();
@@ -395,13 +391,12 @@ impl Job<'_> {
         }
         ctx.note("Speed decides here, so the best version is measured again for a fair comparison...");
         let kept_tree = git.tree(&state.kept.commit)?;
-        let current = git.snapshot()?;
-        ensure!(current == tree, "files changed while the check ran. Run it again");
+        self.nothing_moved(state, tree)?;
         state.swapped = Some(attempt.commit.clone());
         state.save(folder)?;
-        git.put(tree, &kept_tree)?;
+        git.put(tree, &kept_tree, &state.spare())?;
         let again = measure_again(&project, config, with, ctx);
-        put_swapped_back_now(git, state, &kept_tree, tree, folder)?;
+        put_swapped_back(git, state, folder)?;
         let again = again?;
         if let Some(problem) = score::new_failure(before.bench.as_ref(), &again) {
             bail!(
@@ -454,15 +449,4 @@ fn measure_again(
         bail!("the best version no longer builds. {problem}");
     }
     score::measure(project, config, with, ctx)
-}
-
-fn put_swapped_back_now(git: &Git, state: &mut State, kept: &str, tree: &str, folder: &Path) -> Result<()> {
-    let now = git.snapshot()?;
-    if now != kept {
-        let saved = format!("refs/playproof/during/{}/{}-again", state.id, state.next - 1);
-        git.save(&now, &state.kept.commit, "files as they were after measuring the best version again", &saved)?;
-    }
-    git.put(&now, tree)?;
-    state.swapped = None;
-    state.save(folder)
 }
