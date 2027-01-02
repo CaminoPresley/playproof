@@ -10,7 +10,7 @@ use crate::tools::{self, Output, Tool};
 use anyhow::{Context as _, Result, bail};
 use regex::Regex;
 use serde_json::Value;
-use std::collections::HashSet;
+use std::collections::{BTreeSet, HashSet};
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -88,7 +88,7 @@ pub fn run(project: &Project, code: &[(String, Lang)], options: &Options) -> (Ve
             if fits.is_empty() {
                 continue;
             }
-            let mut skip = |why: String| skipped.push(Skipped { what: helper.tool.into(), why });
+            let mut skip = |why: String| skipped.push(Skipped::new(helper.tool, why));
             if let Some(why) = (helper.useless)(project) {
                 skip(why.into());
             } else if helper.deep && !options.deep {
@@ -113,10 +113,8 @@ pub fn run(project: &Project, code: &[(String, Lang)], options: &Options) -> (Ve
                     findings.extend(found);
                     skipped.extend(left_out);
                 }
-                Ok(Err(error)) => skipped.push(Skipped { what: tool.into(), why: format!("it failed: {error:#}") }),
-                Err(_) => {
-                    skipped.push(Skipped { what: tool.into(), why: "it failed: playproof could not read it".into() })
-                }
+                Ok(Err(error)) => skipped.push(Skipped::new(tool, format!("it failed: {error:#}"))),
+                Err(_) => skipped.push(Skipped::new(tool, "it failed: playproof could not read it")),
             }
         }
     });
@@ -146,6 +144,14 @@ impl Job<'_> {
             finish(command.args(part), 600, good)
         };
         parts.into_iter().map(run).collect()
+    }
+
+    fn leave_out(&self, files: Vec<String>, why: &str) {
+        if !files.is_empty() {
+            let what = self.program.file_stem().unwrap_or_default().to_string_lossy().into_owned();
+            let why = format!("{} file(s): {}. {why}", files.len(), crate::score::names(files.iter().cloned()));
+            self.left_out.lock().unwrap_or_else(PoisonError::into_inner).push(Skipped { what, why, files });
+        }
     }
 
     fn command(&self, folder: &Path) -> Command {
@@ -258,15 +264,8 @@ fn clang_tidy(job: &Job) -> Result<Vec<Finding>> {
         |file: &str| [".h", ".hpp", ".hh", ".hxx", ".inl"].iter().any(|end| file.to_lowercase().ends_with(end));
     let unread: Vec<String> =
         job.files.iter().filter(|file| !known.contains(**file) && !header(file)).map(|file| file.to_string()).collect();
-    let mut left_out = vec![];
-    if !unread.is_empty() {
-        // The score looks for the files in here. With very many, it takes the tool's own name to mean all.
-        let what = if unread.len() > 50 { "clang-tidy".into() } else { format!("clang-tidy on {}", unread.join(", ")) };
-        let why = "compile_commands.json does not say how to build this, or not in a way playproof can read";
-        left_out.push(Skipped { what, why: format!("{why} ({} file(s))", unread.len()) });
-    }
-    let (project, program, langs) = (job.project, job.program.clone(), job.langs.clone());
-    job.left_out.lock().unwrap_or_else(PoisonError::into_inner).extend(left_out);
+    job.leave_out(unread, "compile_commands.json does not say how to build them, or not in a way playproof can read");
+    let (outer, project, program, langs) = (job, job.project, job.program.clone(), job.langs.clone());
     let job = Job { project, program, files, langs, left_out: Mutex::default() };
     let checks = "-*,bugprone-*,concurrency-*,performance-*,clang-analyzer-*,-bugprone-easily-swappable-parameters,\
         -bugprone-narrowing-conversions,-bugprone-implicit-widening-of-multiplication-result,-bugprone-exception-escape,\
@@ -277,7 +276,9 @@ fn clang_tidy(job: &Job) -> Result<Vec<Finding>> {
         command.arg("-p").arg(folder.path());
     };
     let mut findings = vec![];
+    let mut broken = BTreeSet::new();
     for output in job.on_files(&job.project.root, prepare, &[0, 1])? {
+        broken.extend(not_compiled(&job, &format!("{}\n{}", output.stdout, output.stderr)));
         for found in job.lines(&output.stdout, r"^(.+?):(\d+):(\d+): warning: (.+) \[([\w.,-]+)\]$") {
             let rule = found[5].split(',').next().unwrap_or_default();
             if rule.starts_with("clang-diagnostic") {
@@ -287,7 +288,16 @@ fn clang_tidy(job: &Job) -> Result<Vec<Finding>> {
             findings.push(job.finding(rule, severity, &found[4], &found[1], number(&found, 2), number(&found, 3)));
         }
     }
+    outer.leave_out(broken.into_iter().collect(), "they do not compile here, so not all of them was checked");
     Ok(findings)
+}
+
+/// Files that clang-tidy could not read to the end, and those with the errors.
+fn not_compiled(job: &Job, text: &str) -> Vec<String> {
+    let name = |path: &str| job.project.relative(&job.project.root.join(path.trim_start_matches("./")));
+    let errors = job.lines(text, r"^(.+?):\d+:\d+: (?:fatal )?error: .+\[clang-diagnostic-[\w.,-]+\]$");
+    let files = job.lines(text, r"^Error while processing (.+?)\.?$");
+    errors.chain(files).map(|found| name(&found[1])).collect()
 }
 
 /// Writes the game's compile_commands.json into `folder`, with harmless options only. Returns the files it names.
@@ -575,6 +585,19 @@ fn dotnet(job: &Job) -> Result<Vec<Finding>> {
 mod tests {
     use super::*;
     use serde_json::json;
+
+    #[test]
+    fn files_that_do_not_compile_are_named() {
+        let project = Project { root: "/game".into(), engine: Engine::Custom, engine_version: None };
+        let (program, langs) = ("clang-tidy".into(), HashSet::new());
+        let job = Job { project: &project, program, files: vec![], langs, left_out: Mutex::default() };
+        let said = "/game/a.h:3:1: error: unknown type name 'x' [clang-diagnostic-error]\n\
+                    /game/b.cpp:9:2: warning: null [clang-analyzer-core.NullDereference]\n\
+                    Found compiler error(s).\nError while processing /game/src/a.cpp.\n";
+        assert_eq!(not_compiled(&job, said), ["a.h", "src/a.cpp"]);
+        job.leave_out(vec!["a.h".into()], "why");
+        assert_eq!(job.left_out.into_inner().unwrap()[0].files, ["a.h"]);
+    }
 
     #[test]
     fn clang_tidy_gets_a_build_list_it_can_read() {

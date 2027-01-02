@@ -86,7 +86,7 @@ pub fn recover(
         match result {
             Ok(()) if !used.iter().any(|one| one == tool) => used.push(tool.to_string()),
             Ok(()) => {}
-            Err(error) => skipped.push(Skipped { what, why: format!("{error:#}") }),
+            Err(error) => skipped.push(Skipped::new(what, format!("{error:#}"))),
         }
     };
     match &found.code {
@@ -136,12 +136,12 @@ pub fn recover(
         Code::Zip(archive) => unpack(archive::unzip(archive, folder), archive, skipped),
         Code::Asar(archive) => unpack(archive::unasar(archive, folder), archive, skipped),
         Code::Folder(source) => unpack(archive::copy(source, folder), source, skipped),
-        Code::Nothing(why) => skipped.push(Skipped { what: "recovering code".into(), why: (*why).into() }),
+        Code::Nothing(why) => skipped.push(Skipped::new("recovering code", *why)),
     }
     let files = tidy(folder, skipped);
     if files == 0 && skipped.is_empty() {
         let why = "only code of the engine and of other libraries was found, none of the game itself";
-        skipped.push(Skipped { what: "recovering code".into(), why: why.into() });
+        skipped.push(Skipped::new("recovering code", why));
     }
     Ok((files > 0).then(|| Recovered { folder: folder.into(), files, tools: used }))
 }
@@ -158,11 +158,10 @@ fn joined(option: &str, path: &Path) -> std::ffi::OsString {
 
 fn unpack(result: Result<Vec<String>>, from: &Path, skipped: &mut Vec<Skipped>) {
     match result {
-        Ok(left_out) => skipped.extend(left_out.into_iter().map(|what| Skipped {
-            what,
-            why: "it is damaged, or bigger than 32 MB, which is data and not code somebody wrote".into(),
+        Ok(left_out) => skipped.extend(left_out.into_iter().map(|what| {
+            Skipped::new(what, "it is damaged, or bigger than 32 MB, which is data and not code somebody wrote")
         })),
-        Err(error) => skipped.push(Skipped { what: name(from), why: format!("{error:#}") }),
+        Err(error) => skipped.push(Skipped::new(name(from), format!("{error:#}"))),
     }
 }
 
@@ -215,8 +214,8 @@ fn tidy(folder: &Path, skipped: &mut Vec<Skipped>) -> usize {
         }
     }
     if bytecode > 0 {
-        let why = "they are compiled to bytecode, and playproof has no tool for that".into();
-        skipped.push(Skipped { what: format!("{bytecode} files"), why });
+        let why = "they are compiled to bytecode, and playproof has no tool for that";
+        skipped.push(Skipped::new(format!("{bytecode} files"), why));
     }
     files
 }

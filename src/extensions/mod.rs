@@ -118,7 +118,7 @@ pub fn metrics_all(project: &Project) -> (BTreeMap<String, f64>, Vec<Skipped>) {
 fn ask_all(action: Action, project: &Project) -> (Vec<Reply>, Vec<Skipped>) {
     let all = match folder().and_then(|folder| manifest::all(&folder)) {
         Ok(all) => all,
-        Err(error) => return (vec![], vec![Skipped { what: "extensions".into(), why: format!("{error:#}") }]),
+        Err(error) => return (vec![], vec![Skipped::new("extensions", format!("{error:#}"))]),
     };
     // All at once, so one slow extension does not hold up the others.
     let results: Vec<(String, Result<Reply>)> = std::thread::scope(|scope| {
@@ -139,7 +139,7 @@ fn ask_all(action: Action, project: &Project) -> (Vec<Reply>, Vec<Skipped>) {
     for (name, result) in results {
         match result {
             Ok(reply) => replies.push(reply),
-            Err(error) => skipped.push(Skipped { what: source(&name), why: format!("{error:#}") }),
+            Err(error) => skipped.push(Skipped::new(source(&name), format!("{error:#}"))),
         }
     }
     (replies, skipped)

@@ -186,6 +186,7 @@ impl Shaping {
         undo_when_stopped();
         // Held until the limit is whole, so that Ctrl+C undoes all of it.
         let mut ours = ours();
+        let alone = alone()?;
         let busy = system("dnctl", &["list"])?;
         let taken = |number: &&str| busy.lines().any(|line| line.trim_start().starts_with(&format!("{number}:")));
         let mut journal = match std::fs::File::create_new(JOURNAL) {
@@ -202,7 +203,7 @@ impl Shaping {
         let owner = format!("{OWNER}{} {}", std::process::id(), now.as_nanos());
         *ours = Some(owner.clone());
         let made = Self::make(&mut journal, &owner, pipes);
-        drop(ours);
+        drop((alone, ours));
         // Leaving early undoes what was done.
         let shaping = Self;
         made.map(|()| shaping)
@@ -232,13 +233,25 @@ fn ours() -> MutexGuard<'static, Option<String>> {
     OURS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
+/// Held while a limit is made or undone, so that two playproofs never do it at once. The system lets go of it when
+/// playproof ends, whatever the reason.
+fn alone() -> Result<std::fs::File> {
+    let path = "/var/run/playproof-network.lock";
+    let file = std::fs::File::options().create(true).truncate(false).write(true).open(path);
+    let file = file.with_context(|| format!("cannot open {path}"))?;
+    file.lock().with_context(|| format!("cannot lock {path}"))?;
+    Ok(file)
+}
+
 /// Undoes this playproof's own limit, and never another's.
 fn undo_ours() -> MutexGuard<'static, Option<String>> {
     let mut ours = ours();
     if let Some(owner) = &*ours {
-        // Somebody may have reset ours, and made another since.
-        let other = std::fs::read_to_string(JOURNAL).is_ok_and(|text| text.starts_with(OWNER) && !text.contains(owner));
-        match if other { Ok(vec![]) } else { reset() } {
+        match alone().and_then(|_alone| {
+            // Somebody may have reset ours, and made another since.
+            let text = std::fs::read_to_string(JOURNAL).unwrap_or_default();
+            if text.starts_with(OWNER) && !text.contains(owner) { Ok(vec![]) } else { undo() }
+        }) {
             Ok(_) => *ours = None,
             Err(error) => {
                 eprintln!("The network limit is still in force: {error:#}. Undo it with `playproof throttle --reset`.")
@@ -271,11 +284,20 @@ impl Drop for Shaping {
 
 /// Undoes what a playproof that could not clean up has left behind. Returns what was undone.
 pub fn reset() -> Result<Vec<String>> {
+    if !std::fs::exists(JOURNAL).unwrap_or(true) {
+        return Ok(vec![]);
+    }
+    ensure!(is_root(), "undoing the network limit needs administrator rights: run playproof with sudo");
+    let _alone = alone()?;
+    undo()
+}
+
+/// Only while `alone`.
+fn undo() -> Result<Vec<String>> {
     let journal = match std::fs::read_to_string(JOURNAL) {
         Err(error) if error.kind() == ErrorKind::NotFound => return Ok(vec![]),
         journal => journal.with_context(|| format!("cannot read {JOURNAL}"))?,
     };
-    ensure!(is_root(), "undoing the network limit needs administrator rights: run playproof with sudo");
     // Try every step, whatever the one before did. The journal goes last, and only when all of them worked.
     let mut steps = vec![system("pfctl", &["-a", ANCHOR, "-F", "dummynet"])];
     for number in PIPES {

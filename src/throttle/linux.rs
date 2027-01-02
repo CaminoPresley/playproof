@@ -11,7 +11,7 @@ use std::ffi::{CString, OsStr, OsString};
 use std::fmt::Write;
 use std::io::Write as _;
 use std::os::unix::ffi::OsStringExt;
-use std::os::unix::fs::{DirBuilderExt, MetadataExt};
+use std::os::unix::fs::{DirBuilderExt, MetadataExt, PermissionsExt};
 use std::os::unix::process::CommandExt;
 use std::path::{Path, PathBuf};
 use std::process::Command;
@@ -19,9 +19,9 @@ use std::sync::atomic::{AtomicU32, Ordering};
 use std::time::{Duration, Instant};
 
 /// Problems go to a file until the game starts, so they are not mistaken for the game's own words.
-const START: &str = r#"exec 9>&2 2>"$1/error"; shift; exec "$@""#;
+const START: &str = r#"exec 9>&2 2>>"$1/error"; shift; exec "$@""#;
 const HAND_OVER: &str = r#"
-: > "$dir/started"
+: > "$dir/signs/started"
 exec 2>&9 9>&-
 exec "$@"
 "#;
@@ -35,14 +35,14 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     let folder = Folder::new(&id)?;
     let root = unsafe { libc::geteuid() } == 0;
     let player = super::real_user();
+    folder.write("error", "")?;
+    folder.write("resolv.conf", &format!("nameserver {DNS}\n"))?;
+    // The only place in it where the game's user may write, so that no link there can lead root astray.
+    let signs = folder.0.join("signs");
+    std::fs::create_dir(&signs)?;
     if let Some((user, _)) = player {
         super::at_home(&mut command, user);
-        if limits.network.is_some() {
-            folder.write("resolv.conf", &format!("nameserver {DNS}\n"))?;
-        }
-        std::os::unix::fs::lchown(&folder.0, Some(user), None)?;
-    } else if limits.network.is_some() {
-        folder.write("resolv.conf", &format!("nameserver {DNS}\n"))?;
+        std::os::unix::fs::lchown(&signs, Some(user), None)?;
     }
     // Each undo step also runs when a later part of this function fails.
     let mut undo = vec![];
@@ -177,7 +177,7 @@ fn network_script(network: &Network, user: u32, group: u32) -> String {
 if [ -e /etc/resolv.conf ]; then mount --bind "$dir/resolv.conf" /etc/resolv.conf; fi
 ip link set lo up
 tc qdisc add dev lo root {netem} || {{ echo 'this needs the netem part of the Linux kernel (sch_netem)' >&2; exit 1; }}
-: > "$dir/network"
+: > "$dir/signs/network"
 tries=0
 while [ ! -e "$dir/connected" ]; do
     tries=$((tries + 1))
@@ -200,14 +200,14 @@ fn wait_for_start(running: &mut Running, folder: &Path, mut network: bool) -> Re
     loop {
         // Looked at first: a game may start and end between the two checks.
         let status = running.child.try_wait()?;
-        if folder.join("started").exists() {
+        if folder.join("signs/started").exists() {
             return Ok(());
         }
         if let Some(status) = status {
             let error = std::fs::read_to_string(folder.join("error")).unwrap_or_default();
             return Err(anyhow!("{} ({status})", error.trim()).context("cannot apply the limits"));
         }
-        if network && folder.join("network").exists() {
+        if network && folder.join("signs/network").exists() {
             join_network(running.child.id())?;
             std::fs::File::create_new(folder.join("connected"))?;
             network = false;
@@ -317,11 +317,15 @@ struct Folder(PathBuf);
 impl Folder {
     fn new(name: &str) -> Result<Self> {
         let base = std::env::var_os("XDG_RUNTIME_DIR").map(PathBuf::from).filter(|path| path.is_dir());
-        let path = base.unwrap_or_else(std::env::temp_dir).join(name);
-        std::fs::DirBuilder::new()
-            .mode(0o700)
-            .create(&path)
-            .with_context(|| format!("cannot make the folder {}", path.display()))?;
+        // Under sudo not in a folder of the game's user, who could put another one in its place.
+        let sudo = super::real_user().is_some();
+        let base = if sudo { "/tmp".into() } else { base.unwrap_or_else(std::env::temp_dir) };
+        let path = base.join(name);
+        let made = std::fs::DirBuilder::new().mode(0o700).create(&path);
+        made.with_context(|| format!("cannot make the folder {}", path.display()))?;
+        if sudo {
+            std::fs::set_permissions(&path, std::fs::Permissions::from_mode(0o711))?;
+        }
         Ok(Self(path))
     }
 

@@ -565,7 +565,7 @@ fn collect(node: &Syntax, words: &mut Vec<String>) {
 fn collect_but_logs(node: &Syntax, words: &mut Vec<String>) {
     let kind = node.kind();
     let statement = kind == "expression_statement" || ["call", "invocation"].iter().any(|word| kind.contains(word));
-    if kind.contains("comment") || (statement && only_logs(&node.text())) {
+    if kind.contains("comment") || (statement && only_logs(&node.text(), *node.lang() == SupportLang::Python)) {
         return;
     }
     if node.is_leaf() {
@@ -575,7 +575,7 @@ fn collect_but_logs(node: &Syntax, words: &mut Vec<String>) {
 }
 
 /// True for `Debug.Log("hit")`, but not for `Debug.Log(Hit())` or `print(x); hit()`.
-fn only_logs(statement: &str) -> bool {
+fn only_logs(statement: &str, python: bool) -> bool {
     static LOG: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:(?:console|debug|log|logger|e?print(?:f|ln|err|_debug)?|trace|info|warn(?:ing)?|ue_log|show_debug_message|push_(?:error|warning))\b|(?:std::)?c(?:out|err)\b)").unwrap()
     });
@@ -590,7 +590,7 @@ fn only_logs(statement: &str) -> bool {
     static CHANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+\+|--|(?:^|[^=!<>])=(?:[^=>]|$)|<-").unwrap());
     let statement = statement.trim().trim_end_matches(';');
     let text = if CODE_IN_TEXT.is_match(statement) { statement.into() } else { STRING.replace_all(statement, "''") };
-    let text = NAMED.replace_all(&text, "");
+    let text = if python { NAMED.replace_all(&text, "") } else { text };
     LOG.is_match(&text)
         && CALL.captures_iter(&text).all(|call| HARMLESS.is_match(&call[1]))
         && !text.contains(';')
@@ -681,7 +681,7 @@ fn godot(text: &str, file: &str) -> Vec<Symbol> {
         let used = body.iter().rposition(|line| !blank(line)).map_or(0, |last| last + 1);
         let code = || body[..used].iter().map(|line| line.split('#').next().unwrap_or(line));
         let words = |line: &str| WORD.find_iter(line).map(|word| word.as_str().to_owned()).collect::<Vec<_>>();
-        let real: Vec<String> = code().filter(|line| !only_logs(line)).flat_map(words).collect();
+        let real: Vec<String> = code().filter(|line| !only_logs(line, false)).flat_map(words).collect();
         let (words, acts) = (code().flat_map(words).collect(), does_something(&real));
         classes.retain(|(depth, _)| *depth < own);
         let outer = classes.iter().map(|(_, name)| name.as_str());
@@ -762,6 +762,7 @@ mod tests {
             ("Debug.Log(Apply());", 1),
             ("Debug.Log(hp == 0 ? \"a = b\" : \"\");", 0),
             ("Debug.Log(hp = 0);", 1),
+            ("Debug.Log(file = null);", 1),
             ("Debug.Log($\"Hit {hp--}\");", 1),
             ("Debug.Log($\"Hit {hp}\");", 0),
             ("if (Debug.on) Apply();", 1),
@@ -773,6 +774,7 @@ mod tests {
         for line in ["print(1); go()", "print(1); hp = 0"] {
             assert_eq!(lost("a.gd", &format!("func hit():\n\t{line}\n"), "func hit():\n\tpass\n").len(), 1, "{line}");
         }
+        assert!(lost("a.py", "def hit():\n  print(1, end='')\n", "def hit():\n  pass\n").is_empty());
         assert_eq!(lost("a.py", "def hit():\n  print(1)\n  go()\n", "def hit():\n  print(1)\n").len(), 1);
         let stub = "def jump(p):\n  pass\n\ndef run(p):\n  p.x += p.speed\n";
         assert_eq!(lost("a.py", old, stub), ["function jump (now empty)"]);

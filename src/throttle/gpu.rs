@@ -12,6 +12,7 @@ pub fn limit(mhz: u32) -> Result<Undo> {
     permission("a GPU clock limit")?;
     find()?;
     let cards = cards(&nvidia_smi)?;
+    let _alone = journal::alone()?;
     for &card in &cards {
         ensure!(
             !journal::is_recorded(&journal::Change::GpuClocks { card })?,

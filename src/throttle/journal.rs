@@ -80,6 +80,17 @@ pub fn record(change: Change) -> Result<Entry> {
     Ok(Entry { path, change: record.change })
 }
 
+/// Held while looking whether something is free and then taking it, so that no other playproof does so in between.
+pub fn alone() -> Result<std::fs::File> {
+    let folder = folder()?;
+    std::fs::create_dir_all(&folder)?;
+    let path = folder.join("lock");
+    let file = std::fs::File::options().create(true).truncate(false).write(true).open(&path);
+    let file = file.with_context(|| format!("cannot open {}", path.display()))?;
+    file.lock().with_context(|| format!("cannot lock {}", path.display()))?;
+    Ok(file)
+}
+
 /// Whether any playproof, running or gone, still has this to undo.
 pub fn is_recorded(change: &Change) -> Result<bool> {
     let files = std::fs::read_dir(folder()?).into_iter().flatten().flatten();

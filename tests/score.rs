@@ -15,7 +15,7 @@ fn scan(project: &Project, _: &Config, _: &scan::Options) -> anyhow::Result<scan
     for (index, line) in text.lines().enumerate() {
         let words: Vec<&str> = line.split(' ').collect();
         if let ["skip", tool] = words[..] {
-            skipped.push(scan::Skipped { what: tool.into(), why: "it is gone".into() });
+            skipped.push(scan::Skipped::new(tool, "it is gone"));
             continue;
         }
         findings.push(Finding {

@@ -153,8 +153,7 @@ pub(crate) fn look(
         now.bench = Some(measure(project, config, with, ctx)?);
         if let Some(bench) = &now.bench {
             speed::add_metrics(&mut now.metrics, &bench.summary);
-            now.not_judged
-                .extend(bench.notes.iter().map(|note| Skipped { what: "benchmark".into(), why: note.clone() }));
+            now.not_judged.extend(bench.notes.iter().map(|note| Skipped::new("benchmark", note.clone())));
             if bench.summary.fps.is_none() {
                 skip(&mut now, "frame times", "no frame source worked in the benchmark");
             }
@@ -221,7 +220,7 @@ pub(crate) fn build(project: &Project, config: &Config, ctx: &Context) -> Result
 }
 
 fn skip(now: &mut Evaluation, what: &str, why: &str) {
-    now.not_judged.push(Skipped { what: what.into(), why: why.into() });
+    now.not_judged.push(Skipped::new(what, why));
 }
 
 /// An evaluation that failed a hard gate. It scores 0, whatever else is good about it.
@@ -299,8 +298,13 @@ fn carry(
     let Some(old) = &before.scan else { return carried };
     let (gone, _) = findings::difference(&old.findings, &now.findings);
     let mut new_comments = comments.saturating_sub(metric(before, "suppression_comments") as usize);
-    let newly_skipped: Vec<&Skipped> =
-        now.skipped.iter().filter(|skip| !old.skipped.iter().any(|before| before.what == skip.what)).collect();
+    let skips = |report: &scan::Report, finding: &Finding| {
+        report.skipped.iter().any(|skip| match skip.files.is_empty() {
+            true => skip.what == finding.source || skip.what.contains(&finding.file),
+            false => skip.what == finding.source && skip.files.contains(&finding.file),
+        })
+    };
+    let newly_skipped = |finding: &Finding| skips(now, finding) && !skips(old, finding);
     let (mut deleted, mut unseen, mut muted) = (vec![], vec![], vec![]);
     for finding in gone {
         let in_lost = |loss: &&Loss| {
@@ -308,9 +312,7 @@ fn carry(
         };
         if lost.iter().any(|loss| in_lost(&loss)) {
             deleted.push(finding);
-        } else if unscanned.contains(&finding.id)
-            || newly_skipped.iter().any(|skip| skip.what == finding.source || skip.what.contains(&finding.file))
-        {
+        } else if unscanned.contains(&finding.id) || newly_skipped(finding) {
             unseen.push(finding);
         } else if new_comments > 0 && finding.source != "playproof" && silenced.contains(&finding.file) {
             // Some tools need the whole game, so their hidden findings do not show up in the scan of the copies.

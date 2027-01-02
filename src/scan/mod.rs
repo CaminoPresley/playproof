@@ -63,11 +63,14 @@ pub struct Report {
 pub struct Skipped {
     pub what: String,
     pub why: String,
+    /// The files it is about, when `what` is a tool that could read only the others.
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub files: Vec<String>,
 }
 
 impl Skipped {
-    fn new(what: impl Into<String>, why: impl Into<String>) -> Self {
-        Self { what: what.into(), why: why.into() }
+    pub fn new(what: impl Into<String>, why: impl Into<String>) -> Self {
+        Self { what: what.into(), why: why.into(), files: vec![] }
     }
 }
 

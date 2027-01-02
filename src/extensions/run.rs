@@ -91,9 +91,7 @@ pub fn ask(extension: &Extension, action: Action, project: &Project, args: &[Str
     for (index, value) in raw.findings.into_iter().enumerate() {
         match accept(value, &project.root) {
             Ok(finding) => findings.push(Finding { source: source(name), ..finding }),
-            Err(error) => {
-                skipped.push(Skipped { what: source(name), why: format!("finding {}: {error:#}", index + 1) })
-            }
+            Err(error) => skipped.push(Skipped::new(source(name), format!("finding {}: {error:#}", index + 1))),
         }
     }
     fingerprint(&mut findings);

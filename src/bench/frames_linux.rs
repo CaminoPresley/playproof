@@ -128,8 +128,10 @@ impl Log {
 
     /// The log starts a second late. A game misses about as many frames there as it drew in the second after that.
     fn missed(&self) -> usize {
-        let first = self.rows.first().map_or(0.0, |row| row[2]);
-        self.rows.iter().take_while(|row| row[2] - first < 1.0).count()
+        let (Some(first), Some(last)) = (self.rows.first(), self.rows.last()) else { return 0 };
+        let count = self.rows.iter().take_while(|row| row[2] - first[2] < 1.0).count();
+        let seen = (last[2] - first[2]).clamp(0.001, 1.0);
+        if count < 2 { count } else { (count as f64 / seen) as usize }
     }
 
     fn frames(&self) -> Vec<Frame> {

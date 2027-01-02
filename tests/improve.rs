@@ -349,17 +349,25 @@ fn never_loses_work() {
     std::fs::remove_file(game.root.join("late.txt")).unwrap();
 
     // Another git program is at work when the verdict is due: then there is none, and nothing moved.
-    fn locking(project: &Project, config: &Config, options: &scan::Options) -> anyhow::Result<scan::Report> {
-        std::fs::write(project.root.join(".git/index.lock"), "")?;
+    const LOCKS: [&str; 2] = [".git/index.lock", ".git/refs/heads/playproof/improve-1.lock"];
+    fn lock_index(project: &Project, config: &Config, options: &scan::Options) -> anyhow::Result<scan::Report> {
+        std::fs::write(project.root.join(LOCKS[0]), "")?;
+        scan(project, config, options)
+    }
+    fn lock_branch(project: &Project, config: &Config, options: &scan::Options) -> anyhow::Result<scan::Report> {
+        std::fs::write(project.root.join(LOCKS[1]), "")?;
         scan(project, config, options)
     }
     let (head, text) = (game.git(&["rev-parse", "HEAD"]), game.read("game/main.py"));
     game.edit("    time.sleep(1)\n", "");
-    let error = improve::check(&game.root, "locked", &Instruments { scan: locking, ..WITH }, &CTX).unwrap_err();
-    assert!(format!("{error:#}").contains("index.lock"), "{error:#}");
-    std::fs::remove_file(game.root.join(".git/index.lock")).unwrap();
-    assert_eq!(improve::history(&game.root).unwrap().pop().unwrap().verdict, Verdict::NotJudged);
-    assert_eq!((game.git(&["rev-parse", "HEAD"]), improve::status(&game.root).unwrap().best), (head, 0));
+    let locking: [fn(&Project, &Config, &scan::Options) -> _; 2] = [lock_index, lock_branch];
+    for (scan, lock) in locking.into_iter().zip(LOCKS) {
+        let error = improve::check(&game.root, "locked", &Instruments { scan, ..WITH }, &CTX).unwrap_err();
+        assert!(format!("{error:#}").contains(".lock"), "{error:#}");
+        std::fs::remove_file(game.root.join(lock)).unwrap();
+        assert_eq!(improve::history(&game.root).unwrap().pop().unwrap().verdict, Verdict::NotJudged);
+        assert_eq!((game.git(&["rev-parse", "HEAD"]), improve::status(&game.root).unwrap().best), (head.clone(), 0));
+    }
     game.write("game/main.py", &text);
 
     // What gets staged during the check is saved too, although the file itself did not change.

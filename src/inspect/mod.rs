@@ -95,7 +95,7 @@ pub fn inspect(path: &Path, output: Option<&Path>, scanner: Scanner, ctx: &Conte
     if !found.protection.is_empty() {
         let why = "the game is protected, and playproof does not work around encryption, DRM or anti-cheat. Use the \
                    game's project or an unprotected build";
-        report.skipped.push(Skipped { what: "recovering code".into(), why: why.into() });
+        report.skipped.push(Skipped::new("recovering code", why));
         return Ok(report);
     }
     if obfuscated(&found) {
@@ -107,7 +107,7 @@ pub fn inspect(path: &Path, output: Option<&Path>, scanner: Scanner, ctx: &Conte
     }
     let Some(output) = output else {
         if let Code::Nothing(why) = found.code {
-            report.skipped.push(Skipped { what: "recovering code".into(), why: why.into() });
+            report.skipped.push(Skipped::new("recovering code", why));
         } else {
             let with = if needed.is_empty() { String::new() } else { format!(" with {}", needed.join(" and ")) };
             report.notes.push(format!("add --output <new folder> to recover the code{with} and scan it"));
@@ -134,7 +134,7 @@ pub fn inspect(path: &Path, output: Option<&Path>, scanner: Scanner, ctx: &Conte
             report.skipped.extend(scan.skipped);
         }
         Err(error) => {
-            report.skipped.push(Skipped { what: "scanning the recovered code".into(), why: format!("{error:#}") });
+            report.skipped.push(Skipped::new("scanning the recovered code", format!("{error:#}")));
         }
     }
     Ok(report)

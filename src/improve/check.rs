@@ -219,6 +219,9 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
         let ready = git.ready(&tree, goal, &after.spare())?;
         // What was built and measured must be what gets kept.
         job.nothing_moved(&after, &tree)?;
+        // The branch first. If playproof stops right after it, the next `check` judges these files again.
+        let best = if verdict.verdict == Verdict::Kept { &commit } else { &after.kept.commit };
+        git.run(&["update-ref", &format!("refs/heads/{}", state.branch), best, &head])?;
         Ok((evaluation, database, ready))
     });
     let (evaluation, database, ready) = match judged {
@@ -237,7 +240,7 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
     };
     (state, attempt) = (after, verdict);
 
-    // Settle the verdict first, and move files after. If playproof stops in between, `check` continues from there.
+    // Now the verdict, and the files last. If playproof stops in between, `check` continues from there.
     let keep = attempt.verdict == Verdict::Kept;
     let old_database = std::mem::replace(&mut state.database, database);
     if keep {
@@ -249,8 +252,6 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
     if old_database != state.database {
         let _ = std::fs::remove_dir_all(folder.join(old_database));
     }
-    // Only when the branch is still where it was.
-    git.run(&["update-ref", &format!("refs/heads/{}", state.branch), &state.kept.commit, &head])?;
     ready.put()?;
     Ok(attempt)
 }
