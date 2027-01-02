@@ -34,6 +34,8 @@ const SETTINGS: &[&str] = &[
 pub struct Rules {
     tests: GlobSet,
     settings: GlobSet,
+    /// What the build and test commands read, anywhere in the repository: a workspace is set up above the game.
+    runners: GlobSet,
     /// From `[improve] protect`, matched from the game's folder.
     extra: GlobSet,
 }
@@ -55,11 +57,11 @@ impl Rules {
         // A folder name protects everything in it.
         extra.extend(config.improve.protect.iter().map(|glob| format!("{}/**", glob.trim_end_matches('/'))));
         extra.extend(config.bench.inputs.clone().map(|path| globset::escape(&tools::slashes(Path::new(&path)))));
-        extra.extend(runner_files(config).into_iter().map(String::from));
         extra.extend(scripts(config).iter().map(|path| globset::escape(path)));
         Ok(Self {
             tests: set(&[(&own(TESTS), true), (&own(TESTS_BY_CASE), false)])?,
             settings: set(&[(&own(SETTINGS), true)])?,
+            runners: set(&[(&own(&runner_files(config)), true)])?,
             extra: set(&[(&extra, false)])?,
         })
     }
@@ -72,6 +74,8 @@ impl Rules {
             Some("tests")
         } else if self.settings.is_match(path) {
             Some("settings of playproof, a scanner or git")
+        } else if self.runners.is_match(path) {
+            Some("files that say what the build and test commands do")
         } else {
             inside.is_some_and(|path| self.extra.is_match(path)).then_some("files protected by playproof.toml")
         }
@@ -186,6 +190,8 @@ mod tests {
             "game/package.json",
             "game/Makefile",
             "game/Cargo.toml",
+            "Cargo.toml",
+            ".cargo/config.toml",
             "game/levels/one.json",
             "game/Jump.Tests/Jump.cs",
             "game/src/jump_test.go",

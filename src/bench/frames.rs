@@ -40,13 +40,28 @@ pub trait FrameSource: Send {
     fn sees_first_frame(&self) -> bool {
         true
     }
+    /// About how many frames came before the source started.
+    fn missed(&mut self) -> usize {
+        0
+    }
     /// The game has ended, or is about to be stopped. Returns every frame since the start.
     fn finish(self: Box<Self>) -> Result<Vec<Frame>>;
 }
 
+/// Makes a folder in which the game may write. Under sudo it runs as the real user, and the folder around this one stays
+/// root's, so that nobody can put a link in place of what playproof itself writes there.
+pub fn folder_for_the_game(folder: &Path) -> Result<()> {
+    std::fs::create_dir(folder)?;
+    #[cfg(unix)]
+    if let Some((user, group)) = crate::throttle::real_user() {
+        std::os::unix::fs::lchown(folder, Some(user), Some(group))?;
+    }
+    Ok(())
+}
+
 /// The sources that can work here, the game's own log first, and why the others cannot.
 pub fn sources(folder: &Path) -> (Vec<Box<dyn FrameSource>>, Vec<String>) {
-    let mut sources: Vec<Box<dyn FrameSource>> = vec![Box::new(FrameLog::new(folder.join("frames.txt")))];
+    let mut sources: Vec<Box<dyn FrameSource>> = vec![Box::new(FrameLog::new(folder.join("frames/frames.txt")))];
     let mut problems = vec![];
     match system_source(folder) {
         Ok(source) => sources.push(source),
@@ -181,6 +196,9 @@ impl FrameSource for FrameLog {
     }
 
     fn prepare(&mut self, game: &mut Command) -> Result<()> {
+        if let Some(folder) = self.path.parent().filter(|folder| !folder.exists()) {
+            folder_for_the_game(folder)?;
+        }
         game.env(LOG_VARIABLE, &self.path);
         Ok(())
     }

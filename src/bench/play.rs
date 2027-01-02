@@ -132,13 +132,13 @@ impl Pulse {
     }
 }
 
-/// Where the game writes its frame times. Under sudo it runs as the real user, who must be able to.
-fn folder_for_the_game() -> Result<tempfile::TempDir> {
+/// The folder of one run.
+fn temporary_folder() -> Result<tempfile::TempDir> {
     #[cfg(unix)]
-    if let Some((user, group)) = throttle::real_user() {
-        // Root's own folder for such things can be closed to others.
+    if throttle::real_user().is_some() {
+        // Root's own folder for such things can be closed to others. The game must get through this one, no more.
         let folder = tempfile::tempdir_in("/tmp")?;
-        std::os::unix::fs::chown(folder.path(), Some(user), Some(group))?;
+        std::fs::set_permissions(folder.path(), std::os::unix::fs::PermissionsExt::from_mode(0o711))?;
         return Ok(folder);
     }
     Ok(tempfile::tempdir()?)
@@ -146,7 +146,7 @@ fn folder_for_the_game() -> Result<tempfile::TempDir> {
 
 pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>) -> Result<Played> {
     let taken = gpu.and_then(Gpu::taken).unwrap_or_default();
-    let folder = folder_for_the_game()?;
+    let folder = temporary_folder()?;
     let (mut sources, mut problems) = frames::sources(folder.path());
     let mut game = Game::start(plan, folder.path(), |command| {
         sources.retain_mut(|source| match source.prepare(command) {
@@ -207,7 +207,7 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
         frame_ms: frames.iter().filter(|frame| window.contains(&frame.at)).map(|frame| frame.ms).collect(),
         load_seconds,
         load_source: load_source.unwrap_or_default().into(),
-        all_frames: frames.len(),
+        all_frames: frames.len() + found.missed,
         cpu_percent: match (busy.first(), busy.last()) {
             (Some(first), Some(last)) if last.at > first.at => {
                 Some((last.cpu - first.cpu) / (last.at - first.at) * 100.0)
@@ -313,9 +313,10 @@ fn watch(
     Ok(Watched { ending, ended, samples, silence: silence(&pulses, ended) })
 }
 
-/// A game is as quiet as its liveliest source: a game's own log can stop while the game draws on.
+/// Seconds without a frame from any source, when at least one can tell: a game's own log can stop while the game draws on.
 fn silence(pulses: &[Pulse], now: f64) -> Option<f64> {
-    pulses.iter().filter_map(|pulse| pulse.silence(now)).min_by(f64::total_cmp)
+    pulses.iter().find_map(|pulse| pulse.silence(now))?;
+    pulses.iter().filter(|pulse| pulse.count > 0).map(|pulse| now - pulse.changed).min_by(f64::total_cmp)
 }
 
 struct Found {
@@ -325,15 +326,18 @@ struct Found {
     first: Option<(f64, &'static str)>,
     /// Its frames were counted while the game ran.
     live: bool,
+    /// About how many frames came before it started.
+    missed: usize,
 }
 
 /// The frames of the best source that has any. What others saw counts for more than what the game says about itself,
 /// unless they missed most of it.
 fn collect(sources: Vec<Box<dyn FrameSource>>, late: &[f64], problems: &mut Vec<String>) -> Found {
-    let (mut best, mut first) = (Found { source: "none", frames: vec![], first: None, live: false }, None);
+    let (mut best, mut first) = (Found { source: "none", frames: vec![], first: None, live: false, missed: 0 }, None);
     let seconds = |frames: &[Frame]| frames.iter().map(|frame| frame.ms).sum::<f64>();
     for (mut source, late) in sources.into_iter().zip(late) {
         let (name, sees_first, live) = (source.name(), source.sees_first_frame(), source.seen().is_some());
+        let missed = source.missed();
         match source.finish() {
             Ok(frames) if frames.is_empty() => problems.push(format!("{name} saw no frames")),
             Ok(frames) => {
@@ -343,7 +347,7 @@ fn collect(sources: Vec<Box<dyn FrameSource>>, late: &[f64], problems: &mut Vec<
                     first = frames.first().map(|frame| (frame.at, name));
                 }
                 if good {
-                    best = Found { source: name, frames, first: None, live };
+                    best = Found { source: name, frames, first: None, live, missed };
                 } else {
                     problems.push(format!("{name} missed most frames"));
                 }
@@ -366,7 +370,12 @@ mod tests {
             other.beat(n, n as f64 * 0.1);
         }
         assert!(own.silence(10.0).unwrap() > FREEZE);
-        assert_eq!(silence(&[own, other], 10.0), Some(0.0));
+        // Also when those come in big parts, which alone could never prove a freeze.
+        other.beat(900, 11.0);
+        other.beat(900, 11.9);
+        other.beat(1900, 12.0);
+        assert_eq!(other.silence(12.0), None);
+        assert_eq!(silence(&[own, other], 12.0), Some(0.0));
         assert_eq!(silence(&[], 10.0), None);
     }
 

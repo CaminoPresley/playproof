@@ -14,6 +14,7 @@ use std::collections::HashSet;
 use std::ffi::OsStr;
 use std::path::{Path, PathBuf};
 use std::process::Command;
+use std::sync::{Mutex, PoisonError};
 use std::time::Duration;
 
 struct Helper {
@@ -32,6 +33,8 @@ struct Job<'a> {
     /// Files this helper reads, from the project folder.
     files: Vec<&'a str>,
     langs: HashSet<Lang>,
+    /// What it could not check, although it ran.
+    left_out: Mutex<Vec<Skipped>>,
 }
 
 const JS: &[Lang] = &[Lang::JavaScript, Lang::TypeScript, Lang::Tsx];
@@ -93,8 +96,12 @@ pub fn run(project: &Project, code: &[(String, Lang)], options: &Options) -> (Ve
             } else if let Some(program) = tools::find(helper.tool) {
                 let files = fits.iter().map(|(file, _)| file.as_str()).collect();
                 let langs = fits.iter().map(|(_, lang)| *lang).collect();
-                let job = Job { project, program, files, langs };
-                running.push((helper.tool, scope.spawn(move || (helper.run)(&job))));
+                let job = Job { project, program, files, langs, left_out: Mutex::default() };
+                let run = move || -> Result<_> {
+                    let found = (helper.run)(&job)?;
+                    Ok((found, job.left_out.into_inner().unwrap_or_default()))
+                };
+                running.push((helper.tool, scope.spawn(run)));
             } else {
                 let how = Tool::named(helper.tool).map(Tool::how_to_install).unwrap_or_default();
                 skip(format!("not installed (optional). Install: {how}"));
@@ -102,7 +109,10 @@ pub fn run(project: &Project, code: &[(String, Lang)], options: &Options) -> (Ve
         }
         for (tool, thread) in running {
             match thread.join() {
-                Ok(Ok(found)) => findings.extend(found),
+                Ok(Ok((found, left_out))) => {
+                    findings.extend(found);
+                    skipped.extend(left_out);
+                }
                 Ok(Err(error)) => skipped.push(Skipped { what: tool.into(), why: format!("it failed: {error:#}") }),
                 Err(_) => {
                     skipped.push(Skipped { what: tool.into(), why: "it failed: playproof could not read it".into() })
@@ -243,7 +253,21 @@ fn clang_tidy(job: &Job) -> Result<Vec<Finding>> {
     if files.is_empty() {
         bail!("compile_commands.json names none of the game's files in a way playproof can read");
     }
-    let job = Job { project: job.project, program: job.program.clone(), files, langs: job.langs.clone() };
+    // Headers are read along with the files that include them.
+    let header =
+        |file: &str| [".h", ".hpp", ".hh", ".hxx", ".inl"].iter().any(|end| file.to_lowercase().ends_with(end));
+    let unread: Vec<String> =
+        job.files.iter().filter(|file| !known.contains(**file) && !header(file)).map(|file| file.to_string()).collect();
+    let mut left_out = vec![];
+    if !unread.is_empty() {
+        // The score looks for the files in here. With very many, it takes the tool's own name to mean all.
+        let what = if unread.len() > 50 { "clang-tidy".into() } else { format!("clang-tidy on {}", unread.join(", ")) };
+        let why = "compile_commands.json does not say how to build this, or not in a way playproof can read";
+        left_out.push(Skipped { what, why: format!("{why} ({} file(s))", unread.len()) });
+    }
+    let (project, program, langs) = (job.project, job.program.clone(), job.langs.clone());
+    job.left_out.lock().unwrap_or_else(PoisonError::into_inner).extend(left_out);
+    let job = Job { project, program, files, langs, left_out: Mutex::default() };
     let checks = "-*,bugprone-*,concurrency-*,performance-*,clang-analyzer-*,-bugprone-easily-swappable-parameters,\
         -bugprone-narrowing-conversions,-bugprone-implicit-widening-of-multiplication-result,-bugprone-exception-escape,\
         -bugprone-reserved-identifier,-performance-enum-size,-performance-avoid-endl";

@@ -208,6 +208,16 @@ fn a_problem_still_counts_when_its_file_is_no_longer_scanned() {
     put("Assets/vendor/Hud.cs", code);
     let moved = score(Some(&before));
     assert_eq!(moved.carried.len() as f64, before.metrics["findings"], "{:?}", moved.reasons);
+    std::fs::remove_file(folder.path().join("Assets/vendor/Hud.cs")).unwrap();
+    // Git tracks a file that its own rules ignore.
+    put("Assets/own/Hud.cs", code);
+    put(".gitignore", "own/\n");
+    for args in [&["init", "-q"][..], &["add", "-f", "Assets/own/Hud.cs"]] {
+        assert!(std::process::Command::new("git").args(args).current_dir(folder.path()).status().unwrap().success());
+    }
+    assert_eq!(score(Some(&before)).carried.len() as f64, before.metrics["findings"]);
+    std::fs::remove_dir_all(folder.path().join("Assets/own")).unwrap();
+    put("Assets/vendor/Hud.cs", code);
     // A library that had the same code all along changes nothing.
     put("Assets/Hud.cs", code);
     let before = score(None);

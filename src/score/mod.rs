@@ -254,13 +254,14 @@ fn unscanned_copies<'a>(
         .hidden(false)
         .filter_entry(|entry| entry.file_name() != ".git")
         .build();
+    let found = walk.flatten().filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file()));
+    let found = found.filter_map(|entry| Some(crate::tools::slashes(entry.path().strip_prefix(&project.root).ok()?)));
+    let mut unscanned: HashSet<String> = found.chain(ignored_but_tracked(&project.root)).collect();
+    unscanned.retain(|path| read(path) && !scanned.contains(path.as_str()));
     let mut lines: Vec<String> = vec![];
-    for entry in walk.flatten().filter(|entry| entry.file_type().is_some_and(|kind| kind.is_file())) {
-        let path = crate::tools::slashes(entry.path().strip_prefix(&project.root)?);
-        if read(&path) && !scanned.contains(path.as_str()) {
-            let text = std::fs::read(entry.path()).unwrap_or_default();
-            lines.extend(String::from_utf8_lossy(&text).lines().map(|line| line.trim().to_owned()));
-        }
+    for path in unscanned {
+        let text = std::fs::read(project.root.join(path)).unwrap_or_default();
+        lines.extend(String::from_utf8_lossy(&text).lines().map(|line| line.trim().to_owned()));
     }
     lines.sort_unstable();
     let count = |start: &str| {
@@ -269,6 +270,19 @@ fn unscanned_copies<'a>(
     };
     let counted = findings.into_iter().map(|one| (one.id.clone(), count(one.snippet.trim())));
     Ok(counted.filter(|(_, count)| *count > 0).collect())
+}
+
+/// Files that git keeps although its ignore rules name them. Scans leave them out.
+fn ignored_but_tracked(root: &Path) -> Vec<String> {
+    let Some(git) = crate::tools::find("git") else { return vec![] };
+    let mut command = std::process::Command::new(git);
+    command.args(["-c", "core.fsmonitor=false", "ls-files", "-z", "--cached", "--ignored", "--exclude-standard"]);
+    match crate::tools::capture(command.current_dir(root), std::time::Duration::from_secs(60)) {
+        Ok(output) if output.success() => {
+            output.stdout.split('\0').filter(|path| !path.is_empty()).map(String::from).collect()
+        }
+        _ => vec![], // not in a git repository
+    }
 }
 
 /// Findings of the baseline that are missing now, although nobody fixed them.

@@ -9,6 +9,7 @@ use anyhow::{Context as _, Result, anyhow, bail, ensure};
 use std::collections::BTreeMap;
 use std::ffi::{CString, OsStr, OsString};
 use std::fmt::Write;
+use std::io::Write as _;
 use std::os::unix::ffi::OsStringExt;
 use std::os::unix::fs::{DirBuilderExt, MetadataExt};
 use std::os::unix::process::CommandExt;
@@ -36,7 +37,12 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     let player = super::real_user();
     if let Some((user, _)) = player {
         super::at_home(&mut command, user);
-        std::os::unix::fs::chown(&folder.0, Some(user), None)?;
+        if limits.network.is_some() {
+            folder.write("resolv.conf", &format!("nameserver {DNS}\n"))?;
+        }
+        std::os::unix::fs::lchown(&folder.0, Some(user), None)?;
+    } else if limits.network.is_some() {
+        folder.write("resolv.conf", &format!("nameserver {DNS}\n"))?;
     }
     // Each undo step also runs when a later part of this function fails.
     let mut undo = vec![];
@@ -84,7 +90,6 @@ pub fn apply(limits: &Limits, mut command: Command) -> Result<Running> {
     if let Some(network) = &limits.network {
         need("unshare", "util-linux")?;
         need("tc", "iproute2")?;
-        std::fs::write(folder.0.join("resolv.conf"), format!("nameserver {DNS}\n"))?;
         words.extend(["unshare", "--user", "--map-root-user", "--net", "--mount", "--"].map(OsString::from));
         script += &network_script(network, user, group);
     }
@@ -204,7 +209,7 @@ fn wait_for_start(running: &mut Running, folder: &Path, mut network: bool) -> Re
         }
         if network && folder.join("network").exists() {
             join_network(running.child.id())?;
-            std::fs::write(folder.join("connected"), "")?;
+            std::fs::File::create_new(folder.join("connected"))?;
             network = false;
         }
         ensure!(Instant::now() < end, "the limits were not in force after 60 seconds");
@@ -318,6 +323,11 @@ impl Folder {
             .create(&path)
             .with_context(|| format!("cannot make the folder {}", path.display()))?;
         Ok(Self(path))
+    }
+
+    fn write(&self, name: &str, text: &str) -> Result<()> {
+        // Never through a link.
+        Ok(std::fs::File::create_new(self.0.join(name))?.write_all(text.as_bytes())?)
     }
 }
 

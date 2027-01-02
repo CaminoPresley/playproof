@@ -38,11 +38,7 @@ impl FrameSource for MangoHud {
     }
 
     fn prepare(&mut self, game: &mut Command) -> Result<()> {
-        std::fs::create_dir_all(&self.folder)?;
-        #[cfg(unix)]
-        if let Some((user, group)) = crate::throttle::real_user() {
-            std::os::unix::fs::chown(&self.folder, Some(user), Some(group))?;
-        }
+        super::frames::folder_for_the_game(&self.folder)?;
         // Its own start script finds the right library for both Vulkan and OpenGL games.
         let mut wrapped = Command::new(&self.program);
         wrapped.arg(game.get_program()).args(game.get_args());
@@ -74,6 +70,10 @@ impl FrameSource for MangoHud {
     /// The log starts a second after the game's first picture.
     fn sees_first_frame(&self) -> bool {
         false
+    }
+
+    fn missed(&mut self) -> usize {
+        self.read().map_or(0, Log::missed)
     }
 
     fn finish(mut self: Box<Self>) -> Result<Vec<Frame>> {
@@ -124,6 +124,12 @@ impl Log {
         if let Some([_, _, elapsed]) = self.rows.last() {
             self.began = self.began.min(now - elapsed);
         }
+    }
+
+    /// The log starts a second late. A game misses about as many frames there as it drew in the second after that.
+    fn missed(&self) -> usize {
+        let first = self.rows.first().map_or(0.0, |row| row[2]);
+        self.rows.iter().take_while(|row| row[2] - first < 1.0).count()
     }
 
     fn frames(&self) -> Vec<Frame> {

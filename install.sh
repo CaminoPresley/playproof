@@ -11,7 +11,11 @@ case "$(uname -s)-$(uname -m)" in
   *) echo "playproof has no build for this system. Build it from source: cargo build --release" >&2; exit 1 ;;
 esac
 # Never write into a folder that holds something else, such as a clone of the source or a shared `bin`.
-if [ -n "$(ls -A "$home" 2> /dev/null)" ] && { [ ! -f "$home/.playproof" ] || [ -e "$home/.git" ]; }; then
+there=
+if [ -e "$home" ] || [ -L "$home" ]; then
+  there=$(ls -A "$home/") || { echo "$home cannot be read. Set PLAYPROOF_HOME to another folder." >&2; exit 1; }
+fi
+if [ -n "$there" ] && { [ ! -f "$home/.playproof" ] || [ -e "$home/.git" ]; }; then
   echo "$home already holds something that is not an installed playproof. Set PLAYPROOF_HOME to another folder." >&2
   exit 1
 fi

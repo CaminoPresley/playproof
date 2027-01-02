@@ -14,8 +14,8 @@ use sysinfo::{Pid, ProcessRefreshKind, ProcessesToUpdate, System};
 #[derive(Clone, Debug, PartialEq, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum Change {
-    /// The GPU's clocks are limited.
-    GpuClocks,
+    /// The clocks of this card are limited.
+    GpuClocks { card: u32 },
     /// A game runs in this systemd scope.
     Scope { unit: String, user: bool },
 }
@@ -23,7 +23,7 @@ pub enum Change {
 impl Change {
     fn describe(&self) -> String {
         match self {
-            Self::GpuClocks => "GPU clock limit".into(),
+            Self::GpuClocks { card } => format!("clock limit of GPU {card}"),
             Self::Scope { unit, .. } => format!("game still running in {unit}"),
         }
     }
@@ -31,7 +31,7 @@ impl Change {
     /// False when there was nothing left to undo.
     fn undo(&self) -> Result<bool> {
         match self {
-            Self::GpuClocks => gpu::reset().map(|()| true),
+            Self::GpuClocks { card } => gpu::reset(*card).map(|()| true),
             Self::Scope { unit, user } => stop_scope(unit, *user),
         }
     }

@@ -3,6 +3,8 @@ $ErrorActionPreference = 'Stop'
 $ProgressPreference = 'SilentlyContinue'
 [Net.ServicePointManager]::SecurityProtocol = [Net.SecurityProtocolType]::Tls12
 $target = if ($env:PLAYPROOF_HOME) { $env:PLAYPROOF_HOME } else { Join-Path $HOME 'playproof' }
+# PowerShell would take these for a pattern, which can also mean other folders.
+if ("$target$([IO.Path]::GetTempPath())" -match '[\[\]*?`]') { throw 'playproof cannot be installed in a folder whose name has one of [ ] * ? `. Set PLAYPROOF_HOME to another folder.' }
 $from = if ($env:PLAYPROOF_RELEASE) { $env:PLAYPROOF_RELEASE } else { 'https://github.com/CaminoPresley/playproof/releases/latest/download' }
 $zip = 'playproof-windows-x64.zip'
 # Never write into a folder that holds something else, such as a clone of the source or a shared `bin`.

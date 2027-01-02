@@ -348,6 +348,20 @@ fn never_loses_work() {
     assert!(last.verdict == Verdict::NotJudged && last.score == 0.0 && last.reasons.len() == 1, "{last:?}");
     std::fs::remove_file(game.root.join("late.txt")).unwrap();
 
+    // Another git program is at work when the verdict is due: then there is none, and nothing moved.
+    fn locking(project: &Project, config: &Config, options: &scan::Options) -> anyhow::Result<scan::Report> {
+        std::fs::write(project.root.join(".git/index.lock"), "")?;
+        scan(project, config, options)
+    }
+    let (head, text) = (game.git(&["rev-parse", "HEAD"]), game.read("game/main.py"));
+    game.edit("    time.sleep(1)\n", "");
+    let error = improve::check(&game.root, "locked", &Instruments { scan: locking, ..WITH }, &CTX).unwrap_err();
+    assert!(format!("{error:#}").contains("index.lock"), "{error:#}");
+    std::fs::remove_file(game.root.join(".git/index.lock")).unwrap();
+    assert_eq!(improve::history(&game.root).unwrap().pop().unwrap().verdict, Verdict::NotJudged);
+    assert_eq!((game.git(&["rev-parse", "HEAD"]), improve::status(&game.root).unwrap().best), (head, 0));
+    game.write("game/main.py", &text);
+
     // What gets staged during the check is saved too, although the file itself did not change.
     fn staging(project: &Project, config: &Config, options: &scan::Options) -> anyhow::Result<scan::Report> {
         let (file, git) = (project.root.join("art/hero.png"), |args: &[&str]| {
@@ -390,15 +404,26 @@ fn leaves_work_alone_that_appears_while_the_best_version_is_measured() {
             assert!(git.unwrap().success());
         })
     }
+    /// As an editor that saves its old text again.
+    fn saves_the_attempt(plan: &bench::Plan, ctx: &Context) -> anyhow::Result<Report> {
+        meddle(plan, ctx, |root| std::fs::write(root.join("game/main.py"), attempt()).unwrap())
+    }
+    fn attempt() -> String {
+        GAME.replace("FRAME_MS = 20", "FRAME_MS = 10\n# attempt")
+    }
     let Some(game) = Game::new() else { return };
     game.start();
-    let attempt =
-        GAME.replace("FRAME_MS = 20", "FRAME_MS = 10  # attempt").replace("FRAME_MS = 10 ", "FRAME_MS = 10\n");
-    for (measure, left) in [(edits as fn(&bench::Plan, &Context) -> _, "mine = 1\n"), (switches, GAME)] {
+    let attempt = attempt();
+    let cases = [
+        (edits as fn(&bench::Plan, &Context) -> _, "mine = 1\n", "Your files were not touched"),
+        (saves_the_attempt, &attempt, "files changed while the best version was measured"),
+        (switches, GAME, "Your files were not touched"),
+    ];
+    for (measure, left, because) in cases {
         game.write("game/main.py", &attempt);
         let before = improve::status(&game.root).unwrap();
         let error = improve::check(&game.root, "fast", &Instruments { measure, ..WITH }, &CTX).unwrap_err();
-        assert!(format!("{error:#}").contains("Your files were not touched"), "{error:#}");
+        assert!(format!("{error:#}").contains(because), "{error:#}");
         assert_eq!(game.read("game/main.py"), left);
         let last = improve::history(&game.root).unwrap().pop().unwrap();
         assert_eq!(last.verdict, Verdict::NotJudged);

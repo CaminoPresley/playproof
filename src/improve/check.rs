@@ -214,12 +214,14 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
     let job = Job { git: &git, folder: &folder, with, ctx, head: &head };
     // On copies, so a check that fails halfway leaves no half of a verdict.
     let (mut after, mut verdict) = (state.clone(), attempt.clone());
-    let judged = job.judge(&mut after, &mut verdict, &changed, &tree).and_then(|judged| {
+    let judged = job.judge(&mut after, &mut verdict, &changed, &tree).and_then(|(evaluation, database)| {
+        let goal = if verdict.verdict == Verdict::Kept { &tree } else { &kept_tree };
+        let ready = git.ready(&tree, goal, &after.spare())?;
         // What was built and measured must be what gets kept.
         job.nothing_moved(&after, &tree)?;
-        Ok(judged)
+        Ok((evaluation, database, ready))
     });
-    let (evaluation, database) = match judged {
+    let (evaluation, database, ready) = match judged {
         Ok(judged) => judged,
         Err(error) => {
             attempt.reasons = vec![format!("{error:#}")];
@@ -249,7 +251,7 @@ pub fn check(root: &Path, message: &str, with: &Instruments, ctx: &Context) -> R
     }
     // Only when the branch is still where it was.
     git.run(&["update-ref", &format!("refs/heads/{}", state.branch), &state.kept.commit, &head])?;
-    git.put(&tree, if keep { &tree } else { &kept_tree }, &state.spare())?;
+    ready.put()?;
     Ok(attempt)
 }
 
@@ -396,7 +398,9 @@ impl Job<'_> {
         state.save(folder)?;
         git.put(tree, &kept_tree, &state.spare())?;
         let again = measure_again(&project, config, with, ctx);
+        let measured = git.snapshot()?;
         put_swapped_back(git, state, folder)?;
+        ensure!(measured == kept_tree, "files changed while the best version was measured again. Run the check again");
         let again = again?;
         if let Some(problem) = score::new_failure(before.bench.as_ref(), &again) {
             bail!(

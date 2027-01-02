@@ -584,23 +584,35 @@ fn only_logs(statement: &str) -> bool {
     static HARMLESS: LazyLock<Regex> = LazyLock::new(|| {
         Regex::new(r"(?i)^(?:log\w*|e?print\w*|trace|info|warn(?:ing)?|error|debug|write(?:line)?|ue_log|text|str|string|tostring|format|repr|len|show_debug_message|push_(?:error|warning))$").unwrap()
     });
-    let text = STRING.replace_all(statement.trim(), "''");
+    // Code can also stand inside a text, and then all of it is looked at.
+    static CODE_IN_TEXT: LazyLock<Regex> = LazyLock::new(|| Regex::new(r#"`|[$@]"|\bf["']"#).unwrap());
+    static NAMED: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\b(?:end|sep|file|flush)\s*=").unwrap());
+    static CHANGE: LazyLock<Regex> = LazyLock::new(|| Regex::new(r"\+\+|--|(?:^|[^=!<>])=(?:[^=>]|$)|<-").unwrap());
+    let statement = statement.trim().trim_end_matches(';');
+    let text = if CODE_IN_TEXT.is_match(statement) { statement.into() } else { STRING.replace_all(statement, "''") };
+    let text = NAMED.replace_all(&text, "");
     LOG.is_match(&text)
         && CALL.captures_iter(&text).all(|call| HARMLESS.is_match(&call[1]))
-        && !["++", "--", "+=", "-="].iter().any(|change| text.contains(change))
+        && !text.contains(';')
+        && !CHANGE.is_match(&text)
 }
 
-/// Every piece of code but the comma before a closing bracket, which formatters add and remove.
+/// Every piece of code but the last comma in a list of things, which formatters add and remove.
 fn parts(node: &Syntax, found: &mut Vec<String>) {
     let kind = node.kind();
     if kind.contains("comment") {
         return;
     }
+    // All of a text counts, also its spaces.
+    if kind.contains("string") {
+        return found.push(node.text().into_owned());
+    }
     if node.is_leaf() {
         let closes = || node.next().is_some_and(|next| [")", "]", "}"].contains(&&*next.text()));
-        // `(ready(),)` is not `(ready())`.
-        let tuple = || node.parent().is_some_and(|parent| parent.kind().contains("tuple"));
-        if node.text() != "," || !closes() || tuple() {
+        // Not in `(ready(),)` or `x[0,]`, where it makes a tuple.
+        let list = ["argument", "parameter", "token_tree", "array", "list", "dictionary", "object", "initializer"];
+        let in_list = || node.parent().is_some_and(|parent| list.iter().any(|word| parent.kind().contains(word)));
+        if node.text() != "," || !closes() || !in_list() {
             found.push(node.text().trim().to_owned());
         }
     }
@@ -684,7 +696,7 @@ fn godot(text: &str, file: &str) -> Vec<Symbol> {
         }
         let test = (kind == "function" && start[3].starts_with("test_")).then(|| {
             let code = body[..used].iter().filter(|line| !blank(line));
-            code.map(|line| line.split_whitespace().collect::<Vec<_>>().join(" ")).collect()
+            code.map(|line| line.trim_end().to_owned()).collect()
         });
         found.push(Symbol { kind, name, lines: (index + 1, index + 1 + used), words, acts, test });
     }
@@ -748,13 +760,19 @@ mod tests {
             ("Debug.Log(\"hit()\" + hp.ToString()); Debug.Log(2);", 0),
             ("Debug.Log(\"hit\"); Apply();", 1),
             ("Debug.Log(Apply());", 1),
+            ("Debug.Log(hp == 0 ? \"a = b\" : \"\");", 0),
+            ("Debug.Log(hp = 0);", 1),
+            ("Debug.Log($\"Hit {hp--}\");", 1),
+            ("Debug.Log($\"Hit {hp}\");", 0),
             ("if (Debug.on) Apply();", 1),
         ] {
             let old = format!("class A {{ void Hit() {{ {body} }} }}");
             assert_eq!(lost("a.cs", &old, "class A { void Hit() { } }").len(), count, "{body}");
         }
         assert!(lost("a.gd", "func hit():\n\tprint(1)\n", "func hit():\n\tpass\n").is_empty());
-        assert_eq!(lost("a.gd", "func hit():\n\tprint(1); go()\n", "func hit():\n\tpass\n").len(), 1);
+        for line in ["print(1); go()", "print(1); hp = 0"] {
+            assert_eq!(lost("a.gd", &format!("func hit():\n\t{line}\n"), "func hit():\n\tpass\n").len(), 1, "{line}");
+        }
         assert_eq!(lost("a.py", "def hit():\n  print(1)\n  go()\n", "def hit():\n  print(1)\n").len(), 1);
         let stub = "def jump(p):\n  pass\n\ndef run(p):\n  p.x += p.speed\n";
         assert_eq!(lost("a.py", old, stub), ["function jump (now empty)"]);
@@ -881,6 +899,8 @@ mod tests {
         assert!(!same(&old.replace("#[test]", "#[test]\n#[ignore]")) && !same(&old.replace("#[test]\n", "")));
         for (old, new) in [
             ("def test_a():\n    assert ready()\n", "def test_a():\n    assert (ready(),)\n"),
+            ("def test_a():\n    assert x[0]\n", "def test_a():\n    assert x[0,]\n"),
+            ("def test_a():\n    assert x == ' a'\n", "def test_a():\n    assert x == 'a'\n"),
             ("def test_a():\n    assert (ready())\n", "def test_a():\n    assert (ready(),)\n"),
             ("def test_a():\n  for x in y:\n    a(x)\n    b(x)\n", "def test_a():\n  for x in y:\n    a(x)\n  b(x)\n"),
         ] {

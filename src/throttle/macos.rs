@@ -170,6 +170,8 @@ const JOURNAL: &str = "/var/run/playproof-network.conf";
 const ANCHOR: &str = "com.apple/playproof";
 const PIPES: [&str; 2] = ["21001", "21002"];
 const TOKEN: &str = "# token ";
+/// Says which playproof made the limit, and when.
+const OWNER: &str = "# owner ";
 
 /// A network limit in force. Dropping it undoes it.
 struct Shaping;
@@ -196,16 +198,18 @@ impl Shaping {
             std::fs::remove_file(JOURNAL)?;
             bail!("somebody else uses the network pipe {number} on this computer, and playproof would overwrite it");
         }
-        *ours = true;
-        let made = Self::make(&mut journal, pipes);
+        let now = std::time::SystemTime::now().duration_since(std::time::UNIX_EPOCH).unwrap_or_default();
+        let owner = format!("{OWNER}{} {}", std::process::id(), now.as_nanos());
+        *ours = Some(owner.clone());
+        let made = Self::make(&mut journal, &owner, pipes);
         drop(ours);
         // Leaving early undoes what was done.
         let shaping = Self;
         made.map(|()| shaping)
     }
 
-    fn make(journal: &mut std::fs::File, pipes: [String; 2]) -> Result<()> {
-        journal.write_all(rules().as_bytes())?;
+    fn make(journal: &mut std::fs::File, owner: &str, pipes: [String; 2]) -> Result<()> {
+        journal.write_all(format!("{owner}\n{}", rules()).as_bytes())?;
         journal.sync_all()?;
         for (number, settings) in PIPES.iter().zip(pipes) {
             system("dnctl", &[&["pipe", number, "config"], &*settings.split(' ').collect::<Vec<_>>()].concat())?;
@@ -222,18 +226,20 @@ impl Shaping {
     }
 }
 
-/// Whether the limit in force is this playproof's. Locked while it is made or undone.
-fn ours() -> MutexGuard<'static, bool> {
-    static OURS: Mutex<bool> = Mutex::new(false);
+/// The line in the journal that says the limit in force is this playproof's. Locked while it is made or undone.
+fn ours() -> MutexGuard<'static, Option<String>> {
+    static OURS: Mutex<Option<String>> = Mutex::new(None);
     OURS.lock().unwrap_or_else(PoisonError::into_inner)
 }
 
 /// Undoes this playproof's own limit, and never another's.
-fn undo_ours() -> MutexGuard<'static, bool> {
+fn undo_ours() -> MutexGuard<'static, Option<String>> {
     let mut ours = ours();
-    if *ours {
-        match reset() {
-            Ok(_) => *ours = false,
+    if let Some(owner) = &*ours {
+        // Somebody may have reset ours, and made another since.
+        let other = std::fs::read_to_string(JOURNAL).is_ok_and(|text| text.starts_with(OWNER) && !text.contains(owner));
+        match if other { Ok(vec![]) } else { reset() } {
+            Ok(_) => *ours = None,
             Err(error) => {
                 eprintln!("The network limit is still in force: {error:#}. Undo it with `playproof throttle --reset`.")
             }

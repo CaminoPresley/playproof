@@ -170,6 +170,11 @@ impl Git {
     /// git refuses, and changes nothing, when a file was edited after that snapshot. This also replaces git's index, so
     /// what was staged is saved under the reference `spare` when no other version holds it.
     pub fn put(&self, now: &str, tree: &str, spare: &str) -> Result<()> {
+        self.ready(now, tree, spare)?.put()
+    }
+
+    /// Does everything that can fail before `put` changes a file, and keeps other git programs out from then on.
+    pub fn ready<'a>(&'a self, now: &'a str, tree: &'a str, spare: &str) -> Result<Ready<'a>> {
         self.nothing_in_the_way(now, tree)?;
         // git changes its index by writing the lock file and renaming it. Taken first, so nobody else can do so meanwhile.
         let lock = IndexLock::take(self.folder.join("index.lock"))?;
@@ -177,17 +182,7 @@ impl Git {
         if ![now, tree, &self.tree("HEAD")?].contains(&staged.as_str()) {
             self.save(&staged, "HEAD", "what was staged", &format!("{spare}/{staged}"))?;
         }
-        let index = self.index();
-        self.run_in(&["read-tree", "-m", "-u", now, tree], Some(&index)).context("cannot put the files back")?;
-        lock.hand_over(&std::fs::read(&index)?, &self.folder.join("index"))?;
-        let after = self.snapshot()?;
-        if after != tree {
-            let left = names(&self.changed(tree, &after)?);
-            bail!(
-                "some files could not be restored, maybe because a program still uses them: {left}. Close it and run the command again"
-            );
-        }
-        Ok(())
+        Ok(Ready { git: self, lock, now, tree })
     }
 
     pub fn changed(&self, from: &str, to: &str) -> Result<Vec<Changed>> {
@@ -315,6 +310,31 @@ impl Git {
             Some(1) => Ok(Err(lines.filter(|line| !line.is_empty()).collect::<Vec<_>>().join(", "))),
             _ => bail!("git merge-tree failed (it needs git 2.40 or newer): {}", output.stderr.trim()),
         }
+    }
+}
+
+/// The files can go from `now` to `tree`.
+pub struct Ready<'a> {
+    git: &'a Git,
+    lock: IndexLock,
+    now: &'a str,
+    tree: &'a str,
+}
+
+impl Ready<'_> {
+    pub fn put(self) -> Result<()> {
+        let Self { git, lock, now, tree } = self;
+        let index = git.index();
+        git.run_in(&["read-tree", "-m", "-u", now, tree], Some(&index)).context("cannot put the files back")?;
+        lock.hand_over(&std::fs::read(&index)?, &git.folder.join("index"))?;
+        let after = git.snapshot()?;
+        if after != tree {
+            let left = names(&git.changed(tree, &after)?);
+            bail!(
+                "some files could not be restored, maybe because a program still uses them: {left}. Close it and run the command again"
+            );
+        }
+        Ok(())
     }
 }
 
