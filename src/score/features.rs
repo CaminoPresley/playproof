@@ -325,7 +325,7 @@ fn uses(files: &Files) -> HashMap<String, usize> {
             for (index, line) in file.text.lines().enumerate() {
                 let inside = |symbol: &&Symbol| (symbol.lines.0..=symbol.lines.1).contains(&(index + 1));
                 let around: Vec<&Symbol> = symbols.iter().filter(inside).collect();
-                if around.iter().any(|symbol| symbol.test.is_some()) {
+                if around.iter().any(|symbol| symbol.test.is_some()) || only_passes_on(line) {
                     continue;
                 }
                 for word in WORD.find_iter(line.split('#').next().unwrap_or(line)) {
@@ -344,9 +344,32 @@ fn uses(files: &Files) -> HashMap<String, usize> {
     found.into_iter().filter(|(_, count)| *count > 0).map(|(name, count)| (name, count as usize)).collect()
 }
 
+/// True for a line that only loads, renames or exports something: `const hit = require("./hit")`.
+fn only_passes_on(statement: &str) -> bool {
+    static PASSES_ON: LazyLock<Regex> = LazyLock::new(|| {
+        Regex::new(
+            r#"(?x)^(?:
+            (?:const|let|var|local) \s [\w\s{},:]+ = \s* (?:await\s+)?
+                (?:require|import|preload|load) \s* \(? \s* ["'][^"']*["'] \s* \)?
+            | export \s [\w\s{},*]+ (?:from \s* ["'][^"']*["'])?
+            | (?:module\.)?exports (?:\.\w+)? \s* = [\w\s{},:]+
+            );?$"#,
+        )
+        .unwrap()
+    });
+    PASSES_ON.is_match(statement.trim())
+}
+
 fn count_uses(node: &Syntax, inside: &mut Vec<String>, found: &mut HashMap<String, i64>) {
     let kind = node.kind();
-    let imports = kind.starts_with("import") || ["use_declaration", "using_directive"].contains(&&*kind);
+    let imports = kind.starts_with("import")
+        || ["use_declaration", "using_directive", "preproc_include", "package_declaration"].contains(&&*kind)
+        || (kind == "mod_item" && node.field("body").is_none())
+        || (["declaration", "statement"].iter().any(|word| kind.contains(word)) && only_passes_on(&node.text()))
+        // `return { hit = hit }` at the end of a Lua module.
+        || (kind == "return_statement"
+            && node.parent().is_some_and(|parent| parent.kind() == "chunk")
+            && !["(", "function"].iter().any(|word| node.text().contains(word)));
     let for_tests = || {
         let mut marks = node.prev_all().take_while(|item| item.kind().contains("attribute"));
         marks.any(|mark| mark.text().contains("cfg(test)"))
@@ -804,6 +827,42 @@ mod tests {
         assert_eq!(what(&[defined]), ["function hit (nothing uses it any more) in hit.py"]);
         assert!(what(&[defined, ("b.py", "def b():\n  hit()\n")]).is_empty());
         assert!(what(&[("b.py", "x = 'hit'\n")]).is_empty());
+        // A line that only loads or exports it is no use.
+        for (path, run, call, defined) in [
+            ("rs", "mod hit;\nuse hit::hit;\nfn run() { go(); hit(1); }", "hit(1);", "pub fn hit(a: u8) { hp(a); }"),
+            ("cpp", "#include \"hit.h\"\nvoid run() { go(); hit(1); }", "hit(1);", "void hit(int a) { hp(a); }"),
+            ("py", "from hit import hit\ndef run():\n  1, hit()\n", ", hit()", "def hit():\n  hp(1)\n"),
+            (
+                "js",
+                "const { hit } = require('./hit');\nfunction run() { go(); hit(); }",
+                "hit();",
+                "function hit() { hp(1); }\nmodule.exports = { hit };",
+            ),
+            (
+                "ts",
+                "import { hit } from './hit';\nfunction run() { go(); hit(); }",
+                "hit();",
+                "function hit() { hp(1); }\nexport { hit };",
+            ),
+            (
+                "lua",
+                "local hit = require(\"hit\")\nfunction run() go() hit.hit() end",
+                "hit.hit() ",
+                "local M = {}\nlocal function hit() hp(1) end\nreturn { hit = hit }",
+            ),
+            (
+                "gd",
+                "const Hit = preload(\"res://hit.gd\")\nfunc run():\n\tgo()\n\tHit.hit()\n",
+                "\tHit.hit()\n",
+                "static func hit():\n\thp(1)\n",
+            ),
+        ] {
+            let (run_file, hit_file) = (format!("run.{path}"), format!("hit.{path}"));
+            assert!(run.contains(call), "{path}");
+            let changes = compare(&files(&[(&run_file, run)]), &files(&[(&run_file, &run.replace(call, ""))]));
+            let lost = changes.all_lost(&files(&[(&hit_file, defined)]));
+            assert_eq!(lost.len(), 1, "{path}: {lost:?}");
+        }
         // Never used in code: the engine calls it.
         let unity = "class A { void Update() { Go(1); } void Go(int a) { } }";
         let changes = compare(&files(&[("a.cs", unity)]), &files(&[("a.cs", &unity.replace("Go(1)", "Go(2)"))]));
