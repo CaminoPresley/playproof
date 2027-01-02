@@ -1,0 +1,11 @@
+{
+  "engine": "love",
+  "problems": [
+    {"file": "enemies.lua", "line": 11, "category": "bug", "rule": "love-frame-rate-movement", "problem": "Moves the same distance each frame"},
+    {"file": "enemies.lua", "line": 15, "category": "bug", "rule": "lua-remove-in-ipairs", "problem": "The list changes while it is walked"},
+    {"file": "enemies.lua", "line": 32, "category": "bug", "rule": "lua-load-adds-again", "problem": "Loading twice gives every enemy twice"},
+    {"file": "enemies.lua", "line": 37, "category": "bug", "rule": null, "problem": "Counts one too many"},
+    {"file": "main.lua", "line": 30, "category": "performance", "rule": "love-make-every-frame", "problem": "Makes a font each frame"},
+    {"file": "main.lua", "line": 37, "category": "performance", "rule": "lua-print-every-frame", "problem": "Prints each frame"}
+  ]
+}

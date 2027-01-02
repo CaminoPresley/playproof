@@ -11,7 +11,7 @@ use crate::config::{self, Config};
 use crate::project::Project;
 use crate::report::{Category, Finding};
 use crate::scan::Skipped;
-use crate::{Context, Outcome, bench, scan, throttle};
+use crate::{Context, Outcome, bench, extensions, scan, throttle};
 use anyhow::{Context as _, Result, ensure};
 use features::Loss;
 use serde::{Deserialize, Serialize};
@@ -130,6 +130,10 @@ pub(crate) fn look(
         now.carried = carry(before, &report, lost, silenced.comments, &silenced.files, &mut now.reasons);
     }
     now.scan = Some(report);
+    // Shown next to the score. They never change it: only findings and the benchmark do.
+    let (numbers, skipped) = extensions::metrics_all(project);
+    now.metrics.extend(numbers);
+    now.not_judged.extend(skipped);
 
     if config.bench.command.is_empty() {
         skip(&mut now, "speed, crashes and freezes", "there is no [bench] command in playproof.toml");

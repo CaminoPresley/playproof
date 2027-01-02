@@ -1,0 +1,244 @@
+id: godot-await-then-use
+language: GDScript
+severity: warning
+message: "`$TARGET` may have been freed while this function waited."
+note: "Check `if not is_instance_valid($TARGET): return` after the await."
+rule:
+  kind: expression_statement
+  any:
+    - has: { kind: attribute, has: { kind: identifier, nthChild: 1, pattern: $TARGET } }
+    - has: { any: [{ kind: assignment }, { kind: augmented_assignment }], has: { field: left, kind: attribute, has: { kind: identifier, nthChild: 1, pattern: $TARGET } } }
+  not: { has: { stopBy: end, kind: await_expression } }
+  follows: { stopBy: end, kind: expression_statement, has: { stopBy: end, kind: await_expression } }
+  inside:
+    stopBy: end
+    kind: function_definition
+    all:
+      - has:
+          field: parameters
+          has:
+            any: [{ kind: identifier, pattern: $TARGET, regex: '(?i)(target|enemy|body|player|node|unit|area|other|actor|who|victim|character|attacker|npc|bullet)' }, { kind: typed_parameter, all: [{ has: { kind: identifier, pattern: $TARGET } }, { has: { kind: type, regex: '^(Node\w*|\w+Body[23]D|Area[23]D|Control|\w*(Enemy|Player|Character|Unit))$' } }] }, { kind: typed_parameter, all: [{ has: { kind: identifier, pattern: $TARGET, regex: '(?i)(target|enemy|body|player|node|unit|area|other|actor|who|victim|character|attacker|npc|bullet)' } }, { has: { kind: type, not: { regex: '^(int|float|bool|String|Vector\w*|Color|Array.*|Dictionary.*|\w*(Resource|Data|Config|Event))$' } } }] }]
+      - not: { has: { stopBy: end, kind: call, regex: ^is_instance_valid } }
+metadata:
+  category: race
+  bad:
+    - |
+      func burn(target):
+      	await get_tree().create_timer(1.0).timeout
+      	target.take_damage(5)
+    - |
+      func _on_body_entered(body: Node2D):
+      	await anim.animation_finished
+      	body.position = spawn
+    - |
+      func hit(by: Node2D):
+      	await get_tree().create_timer(1.0).timeout
+      	by.queue_free()
+  good:
+    - |
+      func burn(target):
+      	await get_tree().create_timer(1.0).timeout
+      	if not is_instance_valid(target):
+      		return
+      	target.take_damage(5)
+    - |
+      func burn(target):
+      	target.take_damage(5)
+      	await get_tree().create_timer(1.0).timeout
+---
+id: godot-scene-tree-off-main-thread
+language: GDScript
+severity: error
+message: This changes the scene tree from another thread, which can crash the game.
+note: Use call_deferred, or set_deferred, so the main thread does it.
+rule:
+  any:
+    - { kind: call, has: { nthChild: 1, regex: '^(add_child|remove_child|queue_free|get_node|get_tree|reparent)$' } }
+    - { kind: attribute_call, has: { nthChild: 1, regex: '^(add_child|remove_child|queue_free|change_scene_to_file|reparent)$' } }
+    - { kind: get_node }
+  inside:
+    stopBy: end
+    any:
+      - kind: lambda
+        inside: { kind: arguments, inside: { kind: attribute_call, has: { nthChild: 1, regex: '^(start|add_task)$' } } }
+      - kind: function_definition
+        all:
+          - has: { field: name, pattern: $WORK }
+          - inside:
+              stopBy: end
+              kind: source
+              has:
+                stopBy: end
+                kind: attribute_call
+                all:
+                  - has: { nthChild: 1, regex: '^(start|add_task|add_group_task)$' }
+                  - has:
+                      kind: arguments
+                      has:
+                        nthChild: 1
+                        any: [{ kind: identifier, pattern: $WORK }, { kind: attribute, has: { nthChild: 1, pattern: $WORK } }]
+metadata:
+  category: race
+  bad:
+    - |
+      func _ready():
+      	thread.start(_build)
+      func _build():
+      	var tile = Tile.new()
+      	add_child(tile)
+    - |
+      func _ready():
+      	thread.start(func(): add_child(Tile.new()))
+    - |
+      func _ready():
+      	WorkerThreadPool.add_task(_build.bind(3))
+      func _build(count):
+      	$Label.text = "done"
+  good:
+    - |
+      func _ready():
+      	thread.start(_build)
+      func _build():
+      	var tile = Tile.new()
+      	add_child.call_deferred(tile)
+    - |
+      func _ready():
+      	_build()
+      func _build():
+      	add_child(Tile.new())
+    - |
+      func _ready():
+      	timer.timeout.connect(func(): add_child(Tile.new()))
+---
+id: godot-thread-never-joined
+language: GDScript
+severity: warning
+message: This thread is never waited for, so it can still run while the scene is freed.
+note: Call wait_to_finish() on it in _exit_tree, also when it already ended.
+rule:
+  kind: attribute
+  regex: ^Thread\.new\(\)$
+  not: { inside: { stopBy: end, kind: source, has: { stopBy: end, kind: attribute_call, regex: ^wait_to_finish } } }
+metadata:
+  category: race
+  bad:
+    - |
+      var thread = Thread.new()
+      func _ready():
+      	thread.start(_build)
+  good:
+    - |
+      var thread = Thread.new()
+      func _ready():
+      	thread.start(_build)
+      func _exit_tree():
+      	thread.wait_to_finish()
+---
+id: godot-change-scene-then-use
+language: GDScript
+severity: error
+message: The scene changes only after this frame, so this line still sees the old scene, or none.
+note: Do this in the new scene's _ready, or wait for get_tree().scene_changed.
+rule:
+  any: [{ kind: expression_statement }, { kind: variable_statement }]
+  has: { stopBy: end, any: [{ kind: get_node }, { kind: identifier, regex: ^current_scene$ }, { kind: call, has: { nthChild: 1, regex: '^(get_node|find_child|add_child)$' } }] }
+  follows: { stopBy: end, kind: expression_statement, regex: '\.(change_scene_to_(file|packed)|reload_current_scene)\(' }
+  not: { follows: { stopBy: end, kind: expression_statement, has: { stopBy: end, kind: await_expression } } }
+metadata:
+  category: race
+  bad:
+    - |
+      func go():
+      	get_tree().change_scene_to_file("res://town.tscn")
+      	get_tree().current_scene.spawn(player)
+  good:
+    - |
+      func go():
+      	save()
+      	get_tree().change_scene_to_file("res://town.tscn")
+    - |
+      func go():
+      	get_tree().change_scene_to_file("res://town.tscn")
+      	await get_tree().scene_changed
+      	get_tree().current_scene.spawn(player)
+---
+id: godot-check-then-spend
+language: GDScript
+severity: error
+message: "`$VALUE` is checked before an await and changed after it, so doing this twice quickly passes the check twice."
+note: Take the amount first and give it back on failure, or check again after the await.
+rule:
+  kind: augmented_assignment
+  regex: '-='
+  has: { field: left, pattern: $VALUE }
+  inside:
+    kind: expression_statement
+    follows:
+      stopBy: end
+      has: { stopBy: end, kind: await_expression }
+    any:
+      - inside: { stopBy: end, kind: if_statement, has: { field: condition, has: { stopBy: end, pattern: $VALUE } } }
+      - follows:
+          stopBy: end
+          kind: if_statement
+          all:
+            - has: { field: condition, has: { stopBy: end, pattern: $VALUE } }
+            - has: { stopBy: end, kind: return_statement }
+            - not: { follows: { stopBy: end, has: { stopBy: end, kind: await_expression } } }
+metadata:
+  category: race
+  bad:
+    - |
+      func buy(cost):
+      	if gold >= cost:
+      		await play("buy")
+      		gold -= cost
+    - |
+      func buy(cost):
+      	if gold < cost:
+      		return
+      	await play("buy")
+      	gold -= cost
+  good:
+    - |
+      func buy(cost):
+      	if gold >= cost:
+      		gold -= cost
+      		await play("buy")
+---
+id: godot-server-trusts-client
+language: GDScript
+severity: error
+message: Any player can call this and send any number, and it is used without a check.
+note: Check multiplayer.get_remote_sender_id(), and let the server work out the amount.
+rule:
+  any: [{ kind: augmented_assignment }, { kind: assignment }]
+  has: { field: right, pattern: $AMOUNT }
+  inside:
+    stopBy: end
+    kind: function_definition
+    all:
+      - any:
+          - { follows: { kind: annotation, regex: '^@rpc\(.*any_peer' } }
+          - { has: { kind: annotations, regex: 'any_peer' } }
+      - has: { field: parameters, has: { stopBy: end, kind: identifier, pattern: $AMOUNT } }
+      - not: { regex: 'get_remote_sender_id|clamp|is_multiplayer_authority' }
+      - not: { has: { stopBy: end, kind: if_statement, has: { field: condition, has: { stopBy: end, pattern: $AMOUNT } } } }
+metadata:
+  category: race
+  bad:
+    - |
+      @rpc("any_peer")
+      func add_gold(amount: int):
+      	gold += amount
+  good:
+    - |
+      @rpc("any_peer")
+      func add_gold(amount: int):
+      	if amount > 10:
+      		return
+      	gold += amount
+    - |
+      @rpc("authority")
+      func add_gold(amount: int):
+      	gold += amount

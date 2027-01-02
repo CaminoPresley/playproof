@@ -1,0 +1,25 @@
+{
+  "engine": "unity",
+  "problems": [
+    {"file": "Assets/Scripts/Coin.cs", "line": 13, "category": "bug", "rule": "unity-frame-rate-movement", "problem": "Moves the same distance each frame"},
+    {"file": "Assets/Scripts/Coin.cs", "line": 27, "category": "race", "rule": "csharp-async-void", "problem": "async void hides errors"},
+    {"file": "Assets/Scripts/Coin.cs", "line": 31, "category": "race", "rule": "unity-await-then-use", "problem": "The coin may be gone after the wait"},
+    {"file": "Assets/Scripts/Door.cs", "line": 13, "category": "bug", "rule": "unity-event-never-removed", "problem": "Never unsubscribes from a static event"},
+    {"file": "Assets/Scripts/Door.cs", "line": 20, "category": "bug", "rule": "unity-coroutine-not-started", "problem": "A coroutine that is never started"},
+    {"file": "Assets/Scripts/Door.cs", "line": 38, "category": "bug", "rule": "csharp-soft-lock", "problem": "Input stays off after this return"},
+    {"file": "Assets/Scripts/Door.cs", "line": 47, "category": "bug", "rule": "unity-pause-stops-own-timer", "problem": "Waits in game time while the game is stopped"},
+    {"file": "Assets/Scripts/Door.cs", "line": 63, "category": "race", "rule": "unity-load-scene-then-use", "problem": "The new scene is not loaded yet"},
+    {"file": "Assets/Scripts/EnemySpawner.cs", "line": 9, "category": "race", "rule": "unity-static-state", "problem": "Keeps its value over scene reloads"},
+    {"file": "Assets/Scripts/EnemySpawner.cs", "line": 26, "category": "race", "rule": "unity-api-off-main-thread", "problem": "Unity API on another thread"},
+    {"file": "Assets/Scripts/EnemySpawner.cs", "line": 39, "category": "race", "rule": "unity-job-never-completed", "problem": "Nobody waits for this job"},
+    {"file": "Assets/Scripts/Inventory.cs", "line": 32, "category": "race", "rule": "csharp-check-then-spend", "problem": "Coins are checked before the wait and taken after it"},
+    {"file": "Assets/Scripts/Inventory.cs", "line": 42, "category": "bug", "rule": "csharp-load-adds-again", "problem": "Loading twice gives every item twice"},
+    {"file": "Assets/Scripts/Inventory.cs", "line": 52, "category": "bug", "rule": "csharp-change-list-in-foreach", "problem": "The list changes while it is walked"},
+    {"file": "Assets/Scripts/Player.cs", "line": 44, "category": "performance", "rule": "unity-find-every-frame", "problem": "Searches the scene every frame"},
+    {"file": "Assets/Scripts/Player.cs", "line": 50, "category": "performance", "rule": "csharp-linq-every-frame", "problem": "LINQ every frame"},
+    {"file": "Assets/Scripts/Player.cs", "line": 71, "category": "performance", "rule": "unity-get-component-every-frame", "problem": "GetComponent in a method Update calls"},
+    {"file": "Assets/Scripts/Player.cs", "line": 83, "category": "bug", "rule": "unity-input-in-fixed-update", "problem": "Key press read in FixedUpdate gets lost"},
+    {"file": "Assets/Scripts/Turret.cs", "line": 32, "category": "race", "rule": "unity-yield-then-use-target", "problem": "The victim may be destroyed during the wait"},
+    {"file": "Assets/Scripts/Turret.cs", "line": 39, "category": "bug", "rule": null, "problem": "Off by one: fires with no ammo left"}
+  ]
+}

@@ -1,0 +1,59 @@
+id: csharp-linq-every-frame
+language: CSharp
+severity: warning
+message: LINQ makes garbage on each call, and this runs every frame, which leads to stutter when it is cleaned up.
+note: Use a plain loop and a list you keep, or compute it only when the data changes.
+rule:
+  kind: invocation_expression
+  has:
+    field: function
+    kind: member_access_expression
+    has: { field: name, regex: '^(Where|Select|SelectMany|OrderBy|OrderByDescending|ToList|ToArray|ToDictionary|GroupBy|Aggregate|FirstOrDefault|Any|All)(<.*>)?$' }
+  # `list.ToArray()` and `Any()` with no function can be a plain method of the type.
+  any:
+    - has: { field: arguments, has: { kind: argument, has: { kind: lambda_expression } } }
+    - has: { field: function, regex: '\)\s*\.\s*(ToList|ToArray|FirstOrDefault)' }
+  not: { inside: { stopBy: end, kind: member_access_expression, inside: { kind: invocation_expression, has: { field: function, regex: '\.(ToList|ToArray|FirstOrDefault|OrderBy\w*|Select|Where)$' } } } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "class A { void Update() { var near = enemies.Where(e => e.Near).ToList(); } }"
+    - "class A { void Update() { Aim(); } void Aim() { target = enemies.OrderBy(e => Distance(e)).FirstOrDefault(); } }"
+  good:
+    - "class A { void Start() { var near = enemies.Where(e => e.Near).ToList(); } }"
+    - "class A { void Update() { if (Input.GetKeyDown(KeyCode.T)) { near = enemies.Where(e => e.Near).ToList(); } } }"
+---
+id: csharp-new-collection-every-frame
+language: CSharp
+severity: info
+message: This makes a new collection every frame, which leads to stutter when the garbage is cleaned up.
+note: Keep one collection in a field and clear it instead.
+rule:
+  any:
+    - kind: object_creation_expression
+      has: { field: type, regex: '^(System\.Collections\.Generic\.)?(List|Dictionary|HashSet|Queue|Stack)<' }
+    - kind: array_creation_expression
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "class A { void Update() { var hits = new List<Hit>(); Fill(hits); } }"
+    - "class A { void Update() { var points = new Vector3[16]; Fill(points); } }"
+  good:
+    - "class A { List<Hit> hits = new List<Hit>(); void Update() { hits.Clear(); Fill(hits); } }"
+    - "class A { void Update() { if (hits == null) { hits = new List<Hit>(); } } }"
+---
+id: csharp-sleep-in-frame
+language: CSharp
+severity: error
+message: This stops the whole game while it sleeps.
+note: Use a timer or a coroutine instead.
+rule: { any: [{ pattern: Thread.Sleep($$$) }, { pattern: System.Threading.Thread.Sleep($$$) }, { pattern: Task.Delay($$$).Wait() }] }
+metadata:
+  category: performance
+  scope: often
+  bad:
+    - "class A { void Update() { if (hit) { Thread.Sleep(50); } } }"
+  good:
+    - "class A { void Work() { Thread.Sleep(50); } }"

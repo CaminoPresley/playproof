@@ -1,0 +1,12 @@
+{
+  "engine": "custom",
+  "problems": [
+    {"file": "src/main.cpp", "line": 18, "category": "performance", "rule": "cpp-load-every-frame", "problem": "Loads a picture each frame"},
+    {"file": "src/main.cpp", "line": 25, "category": "performance", "rule": "cpp-print-every-frame", "problem": "Prints each frame"},
+    {"file": "src/main.cpp", "line": 26, "category": "performance", "rule": "cpp-sleep-in-frame", "problem": "Sleeps in the frame loop"},
+    {"file": "src/world.cpp", "line": 8, "category": "race", "rule": "cpp-detached-thread", "problem": "The thread can outlive the world it uses"},
+    {"file": "src/world.cpp", "line": 32, "category": "bug", "rule": "cpp-change-list-in-range-for", "problem": "The list changes while it is walked"},
+    {"file": "src/world.cpp", "line": 42, "category": "bug", "rule": "cpp-soft-lock", "problem": "Input stays off after this return"},
+    {"file": "src/world.cpp", "line": 46, "category": "bug", "rule": null, "problem": "Assigns where it should compare"}
+  ]
+}

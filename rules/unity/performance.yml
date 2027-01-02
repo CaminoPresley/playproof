@@ -1,0 +1,145 @@
+id: unity-find-every-frame
+language: CSharp
+severity: error
+message: This searches the whole scene, and it runs every frame.
+note: Find it once in Awake or Start and keep it in a field, or let the object register itself.
+rule:
+  kind: invocation_expression
+  has: { field: function, regex: '^(UnityEngine\.)?((GameObject|Object)\.)?(Find|FindWithTag|FindGameObjectWithTag|FindGameObjectsWithTag|FindObjectOfType|FindObjectsOfType|FindFirstObjectByType|FindAnyObjectByType|FindObjectsByType)(<.*>)?$' }
+  not: { has: { field: function, regex: ^Find$ } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "class A { void Update() { var player = GameObject.Find(\"Player\"); } }"
+    - "class A { void LateUpdate() { Look(); } void Look() { target = FindObjectOfType<Player>(); } }"
+  good:
+    - "class A { void Start() { player = GameObject.Find(\"Player\"); } }"
+    - "class A { void Update() { if (player == null) { player = GameObject.Find(\"Player\"); } } }"
+---
+id: unity-get-component-every-frame
+language: CSharp
+severity: warning
+message: This looks up one of its own components again every frame.
+note: Get it once in Awake and keep it in a field.
+rule:
+  kind: invocation_expression
+  has: { field: function, regex: '^((this|gameObject|transform)\.)?GetComponents?(InChildren|InParent)?<.*>$' }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "class A { void Update() { GetComponent<Rigidbody>().velocity = move; } }"
+  good:
+    - "class A { void Awake() { body = GetComponent<Rigidbody>(); } void Update() { body.velocity = move; } }"
+    - "class A { void Update() { hit.collider.GetComponent<Door>().Open(); } }"
+---
+id: unity-log-every-frame
+language: CSharp
+severity: info
+message: Logging every frame is slow and makes garbage, also in the finished game.
+note: Remove it, or log only when something changes.
+rule: { kind: invocation_expression, has: { field: function, regex: '^(UnityEngine\.)?(Debug\.Log(Format|Warning|Error)?|print)$' } }
+metadata:
+  category: performance
+  scope: always
+  bad:
+    - "class A { void Update() { Debug.Log(\"speed \" + speed); } }"
+    - "class A { void Update() { if (body == null) { return; } Show(); } void Show() { if (body != null) { Debug.Log(body.speed); } } }"
+  good:
+    - "class A { void Update() { if (Input.GetKeyDown(KeyCode.L)) { Debug.Log(speed); } } void Start() { Debug.Log(1); } }"
+    - "class A { void Update() { if (health < 0) { Die(); } } void Die() { Debug.Log(\"dead\"); } }"
+---
+id: unity-text-every-frame
+language: CSharp
+severity: info
+message: This builds a new text every frame, even when the value did not change.
+note: Set the text only when the value changes.
+rule:
+  kind: assignment_expression
+  all:
+    - has: { field: left, regex: '\.text$' }
+    - has:
+        field: right
+        any:
+          - kind: interpolated_string_expression
+          - { kind: binary_expression, has: { stopBy: end, kind: string_literal } }
+          - { kind: invocation_expression, regex: 'ToString\([^)]*\)$|^string\.Format' }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "class A { void Update() { label.text = \"Score: \" + score; } }"
+    - "class A { void Update() { label.text = $\"{score}\"; } }"
+  good:
+    - "class A { void Update() { if (score != shown) { shown = score; label.text = \"Score: \" + score; } } }"
+    - "class A { void SetScore(int score) { label.text = score.ToString(); } }"
+---
+id: unity-spawn-every-frame
+language: CSharp
+severity: error
+message: This makes a new object every single frame.
+note: Spawn on a timer or an event, and reuse objects from a pool.
+rule: { kind: invocation_expression, has: { field: function, regex: '^((Object|GameObject)\.)?(Instantiate(<.*>)?|CreatePrimitive)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "class A { void Update() { Instantiate(smoke, transform.position, transform.rotation); } }"
+  good:
+    - "class A { void Update() { if (Time.time > next) { next = Time.time + 1; Instantiate(smoke); } } }"
+    - "class A { void Update() { timer -= Time.deltaTime; if (timer > 0) return; timer = 1; Instantiate(smoke); } }"
+---
+id: unity-spawn-and-destroy
+language: CSharp
+severity: info
+message: Objects made and destroyed again and again cause stutter.
+note: Reuse them with UnityEngine.Pool.ObjectPool.
+rule:
+  kind: invocation_expression
+  all:
+    - has: { field: function, regex: '^((Object|GameObject)\.)?Instantiate(<.*>)?$' }
+    - inside:
+        stopBy: end
+        kind: method_declaration
+        has:
+          stopBy: end
+          kind: invocation_expression
+          all:
+            - has: { field: function, regex: '^((Object|GameObject)\.)?Destroy$' }
+            - has: { field: arguments, has: { kind: argument, nthChild: 2 } }
+metadata:
+  category: performance
+  scope: often
+  bad:
+    - "class A { void Update() { if (Input.GetButton(\"Fire1\")) { Shoot(); } } void Shoot() { var shot = Instantiate(bullet); Destroy(shot, 2f); } }"
+  good:
+    - "class A { void Update() { if (Input.GetButton(\"Fire1\")) { var shot = pool.Get(); } } }"
+---
+id: unity-physics-garbage-every-frame
+language: CSharp
+severity: warning
+message: This makes a new array every frame.
+note: Use the NonAlloc version, or the one that fills a list you keep.
+rule: { kind: invocation_expression, has: { field: function, regex: '^Physics(2D)?\.(RaycastAll|SphereCastAll|BoxCastAll|CapsuleCastAll|OverlapSphere|OverlapBox|OverlapCapsule|OverlapCircleAll|OverlapBoxAll)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "class A { void FixedUpdate() { var hits = Physics.OverlapSphere(transform.position, 5f); } }"
+  good:
+    - "class A { void FixedUpdate() { int count = Physics.OverlapSphereNonAlloc(transform.position, 5f, hits); } }"
+---
+id: unity-load-every-frame
+language: CSharp
+severity: error
+message: This loads from disk in code that runs every frame.
+note: Load it once in Awake, or ahead of time with Addressables.
+rule: { kind: invocation_expression, has: { field: function, regex: '^(Resources\.Load(All)?(<.*>)?|File\.(ReadAll\w+|WriteAll\w+|AppendAll\w+)|PlayerPrefs\.Save|JsonUtility\.\w+)$' } }
+metadata:
+  category: performance
+  scope: frame
+  bad:
+    - "class A { void Update() { icon.sprite = Resources.Load<Sprite>(name); } }"
+  good:
+    - "class A { void Awake() { sprite = Resources.Load<Sprite>(name); } void Update() { icon.sprite = sprite; } }"

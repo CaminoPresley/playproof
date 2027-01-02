@@ -1,0 +1,106 @@
+id: roblox-data-store-without-pcall
+language: Lua
+severity: error
+message: Data store calls fail now and then, and here that stops the script, so the player's data is not loaded or saved.
+note: Wrap it in pcall, try again on failure, and do not save data that never loaded.
+rule:
+  kind: function_call
+  has: { field: name, kind: method_index_expression, all: [{ has: { field: method, regex: '^(GetAsync|SetAsync|UpdateAsync|IncrementAsync|RemoveAsync)$' } }, { has: { field: table, regex: '(?i)(store|data|ds$)' } }] }
+  not:
+    any:
+      - { inside: { stopBy: end, kind: function_call, has: { field: name, regex: '(?i)(^x?pcall|retry|try|attempt|promise)' } } }
+      - { inside: { stopBy: end, kind: function_declaration, has: { field: name, regex: '(?i)(retry|attempt)' } } }
+metadata:
+  category: bug
+  bad:
+    - "local data = playerStore:GetAsync(player.UserId)"
+  good:
+    - "local ok, data = pcall(function() return playerStore:GetAsync(player.UserId) end)"
+    - "local ok, data = pcall(playerStore.GetAsync, playerStore, player.UserId)"
+---
+id: roblox-connection-never-removed
+language: Lua
+severity: error
+message: Each time the outer event fires, one more function starts to run every frame, and none ever stops.
+note: Keep the connection and call Disconnect on it, or connect once outside.
+rule:
+  kind: function_call
+  has: { field: name, regex: '(Heartbeat|RenderStepped|Stepped|PreRender|PreSimulation|PostSimulation|InputBegan|InputChanged)\s*:\s*Connect$' }
+  inside:
+    stopBy: end
+    kind: function_definition
+    inside:
+      kind: arguments
+      inside: { kind: function_call, has: { field: name, regex: '(CharacterAdded|PlayerAdded|ChildAdded|DescendantAdded|Touched|Activated|MouseButton1Click|OnClientEvent|OnServerEvent|Equipped)\s*:\s*Connect$' } }
+  not: { inside: { stopBy: end, kind: chunk, regex: ':Disconnect\(|[Mm]aid|[Jj]anitor|[Tt]rove' } }
+metadata:
+  category: bug
+  bad:
+    - "player.CharacterAdded:Connect(function(character) RunService.Heartbeat:Connect(function(dt) step(character, dt) end) end)"
+  good:
+    - "player.CharacterAdded:Connect(function(character) if link then link:Disconnect() end link = RunService.Heartbeat:Connect(function(dt) step(character, dt) end) end)"
+    - "RunService.Heartbeat:Connect(function(dt) step(dt) end)"
+---
+id: roblox-touched-counts-twice
+language: Lua
+severity: warning
+message: Touched fires many times for one touch (each foot, each part), so the reward is given more than once.
+note: Set a `taken` flag, or remove the part, before you give the reward.
+rule:
+  any: [{ kind: update_statement }, { kind: assignment_statement }]
+  has: { kind: variable_list, regex: '(?i)(coin|cash|gold|gem|money|score|points|ammo|health|level|xp)[\w.]*$' }
+  inside:
+    stopBy: end
+    kind: function_definition
+    all:
+      - inside: { kind: arguments, inside: { kind: function_call, has: { field: name, regex: 'Touched\s*:\s*Connect$' } } }
+      - not: { regex: '(?i)debounce|\bdb\b|cooldown|taken|collected|claimed|busy|active|already|\bhit\[|\btouched|CanTouch|Destroy\(\)' }
+metadata:
+  category: bug
+  bad:
+    - "coin.Touched:Connect(function(hit) local player = find(hit) if player then player.leaderstats.Coins.Value += 1 end end)"
+  good:
+    - "coin.Touched:Connect(function(hit) if taken then return end taken = true local player = find(hit) player.leaderstats.Coins.Value += 1 end)"
+---
+id: roblox-loop-without-wait
+language: Lua
+severity: error
+message: This loop never waits, so the game freezes until Roblox stops the script.
+note: Add task.wait() inside the loop.
+rule:
+  kind: while_statement
+  has: { field: condition, kind: 'true' }
+  not: { regex: '(?i)wait|break|return|yield|Async|Invoke|sleep|delay' }
+metadata:
+  category: bug
+  bad:
+    - "while true do part.CFrame *= CFrame.Angles(0, 0.1, 0) end"
+  good:
+    - "while true do part.CFrame *= CFrame.Angles(0, 0.1, 0) task.wait() end"
+---
+id: roblox-frame-rate-movement
+language: Lua
+severity: warning
+message: This moves the same distance every frame, so things move faster for players with more frames per second.
+note: Multiply by the time step that Heartbeat gives to the function.
+rule:
+  any:
+    - { kind: update_statement, has: { kind: variable_list, regex: '\.(Position|CFrame|Orientation|Rotation)$' } }
+    - { kind: assignment_statement, all: [{ has: { kind: variable_list, regex: '\.(Position|CFrame|Orientation|Rotation)$', has: { pattern: $P } } }, { has: { kind: expression_list, has: { kind: binary_expression, has: { stopBy: end, pattern: $P } } } }] }
+  all:
+    - any:
+        # Only fixed numbers, so time cannot be in it, even when the function uses time elsewhere.
+        - regex: '(CFrame|Vector3)\.\w+\(([\d.,\s-]|math\.rad\(|\))+$'
+        - inside:
+            stopBy: end
+            any: [{ kind: function_definition }, { kind: function_declaration }]
+            not: { has: { field: body, has: { stopBy: end, kind: identifier, regex: '(?i)^(dt|delta\w*|step|elapsed\w*|\w*dt)$' } } }
+metadata:
+  category: bug
+  scope: render
+  bad:
+    - "RunService.Heartbeat:Connect(function() part.CFrame = part.CFrame * CFrame.Angles(0, 0.05, 0) end)"
+    - "RunService.Heartbeat:Connect(function(dt) sun.CFrame *= CFrame.Angles(0, dt, 0) part.CFrame = part.CFrame * CFrame.new(0, 0.1, 0) end)"
+    - "RunService.RenderStepped:Connect(function(dt) part.Position += Vector3.new(0, 1, 0) end)"
+  good:
+    - "RunService.Heartbeat:Connect(function(dt) part.CFrame = part.CFrame * CFrame.Angles(0, 3 * dt, 0) end)"

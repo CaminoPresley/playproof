@@ -1,0 +1,16 @@
+{
+  "engine": "unreal",
+  "problems": [
+    {"file": "Source/Lantern/LanternCharacter.cpp", "line": 20, "category": "bug", "rule": "unreal-raw-delegate-never-removed", "problem": "A raw delegate that is never removed"},
+    {"file": "Source/Lantern/LanternCharacter.cpp", "line": 22, "category": "race", "rule": "unreal-async-keeps-this", "problem": "The character can be gone when this runs"},
+    {"file": "Source/Lantern/LanternCharacter.cpp", "line": 25, "category": "race", "rule": "unreal-world-off-game-thread", "problem": "Spawns an actor on another thread"},
+    {"file": "Source/Lantern/LanternCharacter.cpp", "line": 29, "category": "bug", "rule": "unreal-missing-super", "problem": "The parent's EndPlay is skipped"},
+    {"file": "Source/Lantern/LanternCharacter.cpp", "line": 41, "category": "performance", "rule": "unreal-search-every-frame", "problem": "Searches the whole level each frame"},
+    {"file": "Source/Lantern/LanternCharacter.cpp", "line": 43, "category": "bug", "rule": "unreal-frame-rate-movement", "problem": "Moves the same distance each frame"},
+    {"file": "Source/Lantern/LanternCharacter.cpp", "line": 45, "category": "performance", "rule": "unreal-log-every-frame", "problem": "Logs each frame"},
+    {"file": "Source/Lantern/LanternCharacter.cpp", "line": 55, "category": "race", "rule": "unreal-server-trusts-client", "problem": "Trusts an amount from the client"},
+    {"file": "Source/Lantern/LanternCharacter.cpp", "line": 69, "category": "bug", "rule": "unreal-soft-lock", "problem": "Input stays off after this return"},
+    {"file": "Source/Lantern/LanternCharacter.h", "line": 38, "category": "bug", "rule": "unreal-object-without-uproperty", "problem": "The garbage collector does not see this pointer"},
+    {"file": "Source/Lantern/LanternDoor.cpp", "line": 24, "category": "bug", "rule": "unreal-cast-not-checked", "problem": "Crashes when something else touches the door"}
+  ]
+}

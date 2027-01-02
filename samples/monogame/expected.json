@@ -1,0 +1,14 @@
+{
+  "engine": "mono-game",
+  "problems": [
+    {"file": "SaveFile.cs", "line": 21, "category": "race", "rule": "csharp-blocking-wait", "problem": "Blocks the main thread and can deadlock"},
+    {"file": "SaveFile.cs", "line": 31, "category": "race", "rule": "csharp-save-not-awaited", "problem": "The game can close before the save is done"},
+    {"file": "SkiffGame.cs", "line": 32, "category": "race", "rule": "monogame-graphics-off-main-thread", "problem": "Makes a texture on another thread"},
+    {"file": "SkiffGame.cs", "line": 55, "category": "bug", "rule": "csharp-change-list-in-foreach", "problem": "The list changes while it is walked"},
+    {"file": "SkiffGame.cs", "line": 64, "category": "bug", "rule": "monogame-variable-step-movement", "problem": "Moves the same distance each frame with the fixed step off"},
+    {"file": "SkiffGame.cs", "line": 70, "category": "performance", "rule": "monogame-load-every-frame", "problem": "Loads the font each frame"},
+    {"file": "SkiffGame.cs", "line": 72, "category": "performance", "rule": "csharp-linq-every-frame", "problem": "Sorts with LINQ each frame"},
+    {"file": "SkiffGame.cs", "line": 79, "category": "performance", "rule": "monogame-log-every-frame", "problem": "Logs each frame"},
+    {"file": "SkiffGame.cs", "line": 92, "category": "bug", "rule": null, "problem": "Waves are born too old and vanish at once"}
+  ]
+}
