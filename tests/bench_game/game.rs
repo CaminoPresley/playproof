@@ -27,7 +27,7 @@ fn main() {
     let (mut last, mut next, mut count) = (Instant::now(), Instant::now(), 0u64);
     while !passed("--quit") {
         if passed("--crash") {
-            eprintln!("the dragon is null");
+            println!("the dragon is null");
             std::process::abort();
         }
         if passed("--freeze") {

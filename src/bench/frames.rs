@@ -62,7 +62,12 @@ fn system_source(folder: &Path) -> Result<Box<dyn FrameSource>> {
     Ok(Box::new(super::frames_linux::MangoHud::new(folder)?))
 }
 
-#[cfg(not(any(windows, target_os = "linux")))]
+#[cfg(target_os = "macos")]
+fn system_source(_folder: &Path) -> Result<Box<dyn FrameSource>> {
+    Ok(Box::new(super::frames_macos::MetalHud::new()))
+}
+
+#[cfg(not(any(windows, target_os = "linux", target_os = "macos")))]
 fn system_source(_folder: &Path) -> Result<Box<dyn FrameSource>> {
     bail!("playproof cannot yet watch a game's frames from outside on this system")
 }

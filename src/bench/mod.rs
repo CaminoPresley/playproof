@@ -4,6 +4,8 @@ pub mod frames;
 #[cfg(any(target_os = "linux", test))]
 #[cfg_attr(not(target_os = "linux"), allow(dead_code))]
 mod frames_linux;
+#[cfg(target_os = "macos")]
+pub mod frames_macos;
 #[cfg(windows)]
 mod frames_windows;
 pub mod input;

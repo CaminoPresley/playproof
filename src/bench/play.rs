@@ -40,11 +40,21 @@ pub struct Game {
 impl Game {
     pub fn start(plan: &Plan, folder: &Path, prepare: impl FnOnce(&mut Command) -> Result<()>) -> Result<Self> {
         let mut command = command(plan)?;
-        prepare(&mut command)?;
         // The game's own words must not mix with playproof's result, and help to explain a crash.
         let output = folder.join("output.txt");
         let file = File::create(&output)?;
-        command.stdin(Stdio::null()).stdout(file.try_clone()?).stderr(file);
+        let redirect = |command: &mut Command| -> Result<()> {
+            command.stdin(Stdio::null()).stdout(file.try_clone()?).stderr(file.try_clone()?);
+            Ok(())
+        };
+        // MangoHud puts a new command around the game's, and the Metal HUD needs the error output for itself.
+        if cfg!(target_os = "linux") {
+            prepare(&mut command)?;
+            redirect(&mut command)?;
+        } else {
+            redirect(&mut command)?;
+            prepare(&mut command)?;
+        }
         let name = command.get_program().to_string_lossy().into_owned();
         let start = Instant::now();
         let running = if plan.limits == Limits::default() {
@@ -80,7 +90,7 @@ impl Game {
         let text = std::fs::read(&self.output).unwrap_or_default();
         let text = String::from_utf8_lossy(&text[text.len().saturating_sub(2000)..]).into_owned();
         let lines: Vec<&str> = text.lines().map(str::trim).filter(|line| !line.is_empty()).collect();
-        lines[lines.len().saturating_sub(3)..].join(" | ")
+        lines[lines.len().saturating_sub(10)..].join(" | ")
     }
 }
 
@@ -149,19 +159,29 @@ pub fn play(plan: &Plan, recording: Option<&input::Recording>, gpu: Option<&Gpu>
 
     let mut notes = vec![];
     let (ending, ended, samples) = watch(&mut game, &mut sources, &plan.settings, gpu, &mut notes)?;
+    let left = game.ended()?.is_some();
     let mut spoiled = replay.and_then(|replay| replay.stop().err());
     if ending != Ending::Ok {
         // The failure is the news. It also takes the window away, which the replay then complains about.
         notes.extend(spoiled.take());
     }
-    let (source, frames, sees_first) = collect(sources, &late, &mut problems);
+    let found = collect(sources, &late, &mut problems);
+    let (source, frames) = (found.source, found.frames);
     game.stop();
     if source == "none" {
         notes.push(format!("no frame times, so no FPS: {}", problems.join("; ")));
     }
+    // A source that only tells its frames at the end shows a freeze only now.
+    let last = frames.last().map_or(0.0, |frame| frame.at);
+    let ending = if ending == Ending::Ok && !left && !found.live && !frames.is_empty() && ended - last >= FREEZE {
+        notes.push(format!("froze: no new frame for {FREEZE} s, from {last:.1} s after the start"));
+        Ending::Froze
+    } else {
+        ending
+    };
 
     let settings = &plan.settings;
-    let load_seconds = frames.first().filter(|_| sees_first).map(|frame| frame.at);
+    let load_seconds = frames.first().filter(|_| found.sees_first).map(|frame| frame.at);
     if let Some(load) = load_seconds.filter(|&load| load > settings.warmup) {
         notes.push(format!("the first frame came after {load:.1} s, later than the warmup: raise `warmup`"));
     }
@@ -236,8 +256,9 @@ fn watch(
                 notes.push(format!("froze: no new frame for {FREEZE} s, from {:.1} s after the start", now - silence));
                 break (Ending::Froze, now);
             }
-            if let Some(since) = hung_since.filter(|since| silence.is_none() && now - since >= FREEZE) {
-                notes.push(format!("froze: its window stopped answering {since:.1} s after the start"));
+            // Windows itself waits five seconds before it calls a window hung.
+            if let Some(since) = hung_since.filter(|since| silence.is_none() && now - since >= 1.0) {
+                notes.push(format!("froze: Windows found its window hung {since:.1} s after the start"));
                 break (Ending::Froze, now);
             }
             // A game that just went quiet gets the time to show whether it is a freeze.
@@ -254,19 +275,24 @@ fn watch(
     Ok((ending, ended, samples))
 }
 
-/// The frames of the best source that has any, and whether it saw the first one.
-fn collect(
-    sources: Vec<Box<dyn FrameSource>>,
-    late: &[f64],
-    problems: &mut Vec<String>,
-) -> (&'static str, Vec<Frame>, bool) {
-    let mut best = ("none", vec![], false);
-    for (source, late) in sources.into_iter().zip(late) {
-        let (name, sees_first) = (source.name(), source.sees_first_frame());
+struct Found {
+    source: &'static str,
+    frames: Vec<Frame>,
+    sees_first: bool,
+    /// Its frames were counted while the game ran.
+    live: bool,
+}
+
+/// The frames of the best source that has any.
+fn collect(sources: Vec<Box<dyn FrameSource>>, late: &[f64], problems: &mut Vec<String>) -> Found {
+    let mut best = Found { source: "none", frames: vec![], sees_first: false, live: false };
+    for (mut source, late) in sources.into_iter().zip(late) {
+        let (name, sees_first, live) = (source.name(), source.sees_first_frame(), source.seen().is_some());
         match source.finish() {
-            Ok(frames) if best.1.is_empty() && !frames.is_empty() => {
+            Ok(frames) if frames.is_empty() => problems.push(format!("{name} saw no frames")),
+            Ok(frames) if best.frames.is_empty() => {
                 let frames = frames.into_iter().map(|frame| Frame { at: frame.at + late, ..frame }).collect();
-                best = (name, frames, sees_first);
+                best = Found { source: name, frames, sees_first, live };
             }
             Ok(_) => {}
             Err(error) => problems.push(format!("{error:#}")),
